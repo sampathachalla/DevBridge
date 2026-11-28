@@ -8,6 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { parseAndValidateConfig, ConfigValidationError } from '@infrabridge/config-validator';
 import { ApiError, ControllerApiClient } from './api-client/client.js';
 import { registerInstanceCommands } from './commands/instance.js';
+import { registerDeploymentCommands } from './commands/deploy.js';
 import {
   clearCredentials,
   getOrCreateLocalProjectId,
@@ -336,6 +337,7 @@ hostnameCmd
   });
 
 registerInstanceCommands(program);
+registerDeploymentCommands(program);
 
 program.parseAsync(process.argv).catch((err) => {
   if (err instanceof ApiError) {

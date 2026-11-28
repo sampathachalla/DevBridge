@@ -113,6 +113,42 @@ services:
         max-size: "10m"
         max-file: "5"
 
+  deployment-controller:
+    build:
+      context: .
+      dockerfile: services/deployment-controller/Dockerfile
+    container_name: infrabridge-deployment-controller
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3003:3003"
+    environment:
+      DEPLOYMENT_CONTROLLER_PORT: 3003
+      DEPLOYMENT_CONTROLLER_HOST: 0.0.0.0
+      DEPLOYMENT_SQLITE_DB_PATH: /data/deployment-controller.sqlite
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN}
+      SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-${SESSION_SIGNING_SECRET}}
+      INSTANCE_MANAGER_URL: http://instance-manager:3002
+      INFRABRIDGE_DOMAIN: ${INFRABRIDGE_DOMAIN}
+    volumes:
+      - deployment_registry_data:/data
+    networks:
+      - infrabridge_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3003/api/v1/deployment-management/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
 networks:
   infrabridge_net:
     driver: bridge
@@ -120,3 +156,4 @@ networks:
 volumes:
   tunnel_registry_data:
   instance_registry_data:
+  deployment_registry_data:

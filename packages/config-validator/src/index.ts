@@ -42,6 +42,9 @@ export interface NormalizedProjectConfig {
     name: string;
   };
   services: NormalizedService[];
+  deployment?: Record<string, unknown>;
+  databases?: Array<Record<string, unknown>>;
+  secrets?: Record<string, { source: 'database' | 'managed'; reference: string }>;
 }
 
 export class ConfigValidationError extends Error {
@@ -81,17 +84,22 @@ export function parseAndValidateConfig(yamlContent: string): NormalizedProjectCo
     tunnel?: NormalizedService['tunnel'];
     development?: NormalizedService['development'];
     services?: NormalizedService[];
+    deployment?: Record<string, unknown>;
+    databases?: Array<Record<string, unknown>>;
+    secrets?: Record<string, { source: 'database' | 'managed'; reference: string }>;
   };
 
   const services: NormalizedService[] = doc.services
     ? doc.services
-    : [
-        {
-          name: 'default',
-          tunnel: doc.tunnel!,
-          ...(doc.development ? { development: doc.development } : {}),
-        },
-      ];
+    : doc.tunnel
+      ? [
+          {
+            name: 'default',
+            tunnel: doc.tunnel,
+            ...(doc.development ? { development: doc.development } : {}),
+          },
+        ]
+      : [];
 
   const seenNames = new Set<string>();
   for (const svc of services) {
@@ -114,5 +122,8 @@ export function parseAndValidateConfig(yamlContent: string): NormalizedProjectCo
     version: 1,
     project: doc.project,
     services,
+    ...(doc.deployment ? { deployment: doc.deployment } : {}),
+    ...(doc.databases ? { databases: doc.databases } : {}),
+    ...(doc.secrets ? { secrets: doc.secrets } : {}),
   };
 }

@@ -55,11 +55,98 @@
           }
         }
       }
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "strategy": { "type": "string", "enum": ["recreate", "blue-green"], "default": "recreate" },
+        "composeFile": { "type": "string", "minLength": 1 },
+        "image": { "type": "string", "minLength": 1 },
+        "environments": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target"],
+            "properties": {
+              "target": { "type": "string", "minLength": 1 },
+              "branch": { "type": "string" },
+              "approvalRequired": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "containerPort"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "composeService": { "type": "string" },
+              "public": { "type": "boolean", "default": false },
+              "containerPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            }
+          }
+        },
+        "healthChecks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["service", "path"],
+            "properties": {
+              "service": { "type": "string", "minLength": 1 },
+              "path": { "type": "string", "minLength": 1 },
+              "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 }
+            }
+          }
+        },
+        "rollback": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "retainReleases": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 }
+          }
+        }
+      }
+    },
+    "databases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "engine", "mode"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "engine": { "type": "string", "enum": ["postgresql", "mysql", "mariadb", "mongodb", "redis"] },
+          "mode": { "type": "string", "enum": ["managed", "existing", "external"] },
+          "server": { "type": "string" },
+          "databaseName": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$" },
+          "environmentIsolation": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "reference"],
+        "properties": {
+          "source": { "type": "string", "enum": ["database", "managed"] },
+          "reference": { "type": "string", "minLength": 1 }
+        }
+      }
     }
   },
-  "oneOf": [
+  "anyOf": [
     { "required": ["tunnel"] },
-    { "required": ["services"] }
+    { "required": ["services"] },
+    { "required": ["deployment"] }
   ],
   "$defs": {
     "tunnelConfig": {

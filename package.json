@@ -6,10 +6,11 @@
   "workspaces": [
     "packages/*",
     "services/tunnel-controller",
+    "services/instance-manager",
     "clients/cli"
   ],
   "scripts": {
-    "build": "npm run build -w @infrabridge/shared-types && npm run build -w @infrabridge/config-validator && npm run build -w @infrabridge/tunnel-controller && npm run build -w @infrabridge/cli",
+    "build": "npm run build -w @infrabridge/shared-types && npm run build -w @infrabridge/config-validator && npm run build -w @infrabridge/instance-contracts && npm run build -w @infrabridge/tunnel-controller && npm run build -w @infrabridge/instance-manager && npm run build -w @infrabridge/cli",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",

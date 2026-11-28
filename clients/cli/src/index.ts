@@ -7,6 +7,7 @@ import { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
 import { parseAndValidateConfig, ConfigValidationError } from '@infrabridge/config-validator';
 import { ApiError, ControllerApiClient } from './api-client/client.js';
+import { registerInstanceCommands } from './commands/instance.js';
 import {
   clearCredentials,
   getOrCreateLocalProjectId,
@@ -333,6 +334,8 @@ hostnameCmd
     const res = await api.releaseHostname(allocationId);
     console.log(`Released hostname: ${JSON.stringify(res.allocation)}`);
   });
+
+registerInstanceCommands(program);
 
 program.parseAsync(process.argv).catch((err) => {
   if (err instanceof ApiError) {

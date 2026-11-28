@@ -76,9 +76,47 @@ services:
         max-size: "10m"
         max-file: "5"
 
+  instance-manager:
+    build:
+      context: .
+      dockerfile: services/instance-manager/Dockerfile
+    container_name: infrabridge-instance-manager
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3002:3002"
+    environment:
+      INSTANCE_MANAGER_PORT: 3002
+      INSTANCE_MANAGER_HOST: 0.0.0.0
+      INSTANCE_SQLITE_DB_PATH: /data/instance-manager.sqlite
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN}
+      HEARTBEAT_OFFLINE_SECONDS: ${HEARTBEAT_OFFLINE_SECONDS:-45}
+      RAW_METRICS_RETENTION_DAYS: ${RAW_METRICS_RETENTION_DAYS:-7}
+      EVENTS_RETENTION_DAYS: ${EVENTS_RETENTION_DAYS:-90}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+    volumes:
+      - instance_registry_data:/data
+    networks:
+      - infrabridge_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3002/api/v1/instance-management/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
 networks:
   infrabridge_net:
     driver: bridge
 
 volumes:
   tunnel_registry_data:
+  instance_registry_data:

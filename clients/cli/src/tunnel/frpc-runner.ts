@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { getStateDir } from '../credentials/store.js';
 
@@ -94,4 +95,46 @@ export function stopProcessAndCleanup(pid: number, configPath: string): void {
   if (existsSync(configPath)) {
     rmSync(configPath, { force: true });
   }
+}
+
+function canConnectTcp(host: string, port: number, timeoutMs = 600): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host, port });
+    const done = (ok: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+/**
+ * Probes configured localHost:localPort and falls back between 127.0.0.1 and ::1
+ * if a local dev server (such as Vite) only bound to IPv6 or IPv4 loopback.
+ */
+export async function resolveReachableLocalHost(
+  localHost: string,
+  localPort: number,
+): Promise<{ host: string; reachable: boolean }> {
+  if (await canConnectTcp(localHost, localPort)) {
+    return { host: localHost, reachable: true };
+  }
+  const fallbacks =
+    localHost === '127.0.0.1'
+      ? ['::1']
+      : localHost === '::1'
+        ? ['127.0.0.1']
+        : localHost === 'localhost'
+          ? ['127.0.0.1', '::1']
+          : [];
+  for (const candidate of fallbacks) {
+    if (await canConnectTcp(candidate, localPort)) {
+      return { host: candidate, reachable: true };
+    }
+  }
+  return { host: localHost, reachable: false };
 }

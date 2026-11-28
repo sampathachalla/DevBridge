@@ -18,6 +18,7 @@ import {
 } from './credentials/store.js';
 import {
   isProcessRunning,
+  resolveReachableLocalHost,
   spawnFrpcBackground,
   stopProcessAndCleanup,
   writeFrpcConfig,
@@ -218,6 +219,20 @@ program
         localPort: svcConfig.tunnel.localPort,
       });
 
+      const resolved = await resolveReachableLocalHost(
+        svcConfig.tunnel.localHost,
+        svcConfig.tunnel.localPort,
+      );
+      if (resolved.reachable && resolved.host !== svcConfig.tunnel.localHost) {
+        console.log(
+          `Note: ${svcConfig.tunnel.localHost}:${svcConfig.tunnel.localPort} was not listening; using ${resolved.host}:${svcConfig.tunnel.localPort}`,
+        );
+      } else if (!resolved.reachable) {
+        console.warn(
+          `Warning: Nothing appears to be listening on ${svcConfig.tunnel.localHost}:${svcConfig.tunnel.localPort} yet.`,
+        );
+      }
+
       const { configPath, logPath } = writeFrpcConfig({
         sessionId: created.session.id,
         clientId: creds.clientId,
@@ -226,7 +241,7 @@ program
         authToken: created.gateway.authToken,
         grant: created.gateway.grant,
         proxyName: created.session.proxyName,
-        localHost: svcConfig.tunnel.localHost,
+        localHost: resolved.host,
         localPort: svcConfig.tunnel.localPort,
         hostname: created.session.hostname,
       });

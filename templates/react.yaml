@@ -1,0 +1,14 @@
+version: 1
+
+project:
+  name: react-vite-app
+
+tunnel:
+  enabled: true
+  hostnameMode: persistent
+  localHost: 127.0.0.1
+  localPort: 5173
+  protocol: http
+
+development:
+  command: npm run dev

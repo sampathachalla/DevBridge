@@ -1,0 +1,34 @@
+# InfraBridge Tunnel Gateway (frps v0.61.1)
+# Note: frps handles tunnel transport and routing only.
+# Hostname allocation, ownership, and session authorization are enforced by tunnel-controller.
+
+bindAddr = "0.0.0.0"
+bindPort = 7000
+
+# Internal HTTP virtual host listener (reached only by reverse-proxy on Docker network)
+vhostHTTPPort = 8080
+
+# Transport & TLS
+transport.tls.force = true
+
+# Shared transport token (supplements per-session signed grants validated by plugin)
+auth.method = "token"
+auth.token = "{{ .Envs.FRP_AUTH_TOKEN }}"
+
+# Internal-only webServer for health/reconciliation (never published externally)
+webServer.addr = "0.0.0.0"
+webServer.port = 7400
+webServer.user = "internal"
+webServer.password = "{{ .Envs.FRP_ADMIN_PASSWORD }}"
+
+# Logging
+log.to = "console"
+log.level = "info"
+log.disablePrintColor = true
+
+# Server HTTP plugin -> tunnel-controller (private Docker network)
+[[httpPlugins]]
+name = "infrabridge-controller"
+addr = "tunnel-controller:3001"
+path = "/api/v1/internal/frp/plugin"
+ops = ["Login", "NewProxy", "CloseProxy", "Ping"]

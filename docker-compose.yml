@@ -1,0 +1,111 @@
+services:
+  reverse-proxy:
+    build:
+      context: ./services/reverse-proxy
+      dockerfile: Dockerfile
+    container_name: infrabridge-reverse-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      INFRABRIDGE_DOMAIN: ${INFRABRIDGE_DOMAIN:-dev.localhost}
+      INFRABRIDGE_CONTROL_HOST: ${INFRABRIDGE_CONTROL_HOST:-control.localhost}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - infrabridge_net
+    depends_on:
+      tunnel-controller:
+        condition: service_healthy
+      tunnel-gateway:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  tunnel-gateway:
+    build:
+      context: ./services/tunnel-gateway
+      dockerfile: Dockerfile
+    container_name: infrabridge-tunnel-gateway
+    restart: unless-stopped
+    ports:
+      - "7000:7000"
+    environment:
+      FRP_AUTH_TOKEN: ${FRP_AUTH_TOKEN}
+      FRP_ADMIN_PASSWORD: ${FRP_ADMIN_PASSWORD:-internal-only}
+    volumes:
+      - ./services/tunnel-gateway/frps.toml:/etc/frp/frps.toml:ro
+    networks:
+      - infrabridge_net
+    depends_on:
+      tunnel-controller:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  tunnel-controller:
+    build:
+      context: .
+      dockerfile: services/tunnel-controller/Dockerfile
+    container_name: infrabridge-tunnel-controller
+    restart: unless-stopped
+    environment:
+      CONTROLLER_PORT: ${CONTROLLER_PORT:-3001}
+      CONTROLLER_HOST: 0.0.0.0
+      SQLITE_DB_PATH: /data/infrabridge.sqlite
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      INFRABRIDGE_DOMAIN: ${INFRABRIDGE_DOMAIN:-dev.localhost}
+      INFRABRIDGE_CONTROL_HOST: ${INFRABRIDGE_CONTROL_HOST:-control.localhost}
+      INFRABRIDGE_GATEWAY_HOST: ${INFRABRIDGE_GATEWAY_HOST:-gateway.localhost}
+      INFRABRIDGE_GATEWAY_PORT: 7000
+      ENROLLMENT_BOOTSTRAP_SECRET: ${ENROLLMENT_BOOTSTRAP_SECRET}
+      SESSION_SIGNING_SECRET: ${SESSION_SIGNING_SECRET}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN}
+      FRP_AUTH_TOKEN: ${FRP_AUTH_TOKEN}
+      SESSION_GRANT_TTL_SECONDS: ${SESSION_GRANT_TTL_SECONDS:-300}
+      DYNAMIC_HOSTNAME_TTL_SECONDS: ${DYNAMIC_HOSTNAME_TTL_SECONDS:-3600}
+      RECONCILIATION_INTERVAL_MS: ${RECONCILIATION_INTERVAL_MS:-30000}
+      STALE_SESSION_TIMEOUT_SECONDS: ${STALE_SESSION_TIMEOUT_SECONDS:-120}
+    volumes:
+      - tunnel_registry_data:/data
+    networks:
+      - infrabridge_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/api/v1/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  infrabridge_net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  tunnel_registry_data:

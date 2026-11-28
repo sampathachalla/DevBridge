@@ -1,0 +1,14 @@
+version: 1
+
+project:
+  name: nextjs-app
+
+tunnel:
+  enabled: true
+  hostnameMode: persistent
+  localHost: 127.0.0.1
+  localPort: 3000
+  protocol: http
+
+development:
+  command: npm run dev

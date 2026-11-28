@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+dist/
+build/
+coverage/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+credentials.json
+.infrabridge/credentials.json
+
+# SQLite databases
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+data/
+
+# Logs and runtime
+*.log
+logs/
+tmp/
+.DS_Store
+frpc*.toml
+!clients/tunnel-client/frpc.example.toml

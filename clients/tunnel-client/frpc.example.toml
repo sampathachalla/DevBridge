@@ -1,0 +1,18 @@
+# Example runtime frpc configuration (generated automatically by `infrabridge connect`)
+serverAddr = "gateway.example.com"
+serverPort = 7000
+
+transport.tls.enable = true
+auth.method = "token"
+auth.token = "<FRP_AUTH_TOKEN>"
+
+# Client identity & short-lived signed session grant
+user = "<CLIENT_ID>"
+metadatas.grant = "<SIGNED_SESSION_GRANT>"
+
+[[proxies]]
+name = "<PROXY_NAME>"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 3000
+customDomains = ["employee-hub-a81f.dev.example.com"]

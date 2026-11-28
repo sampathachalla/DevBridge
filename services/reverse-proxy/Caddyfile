@@ -1,0 +1,45 @@
+# InfraBridge Reverse Proxy (Caddy)
+# Wildcard routing requires zero per-project Caddyfile edits.
+
+{
+	admin 127.0.0.1:2019
+	log {
+		output stdout
+		format json
+		level INFO
+	}
+}
+
+# Control plane API (public HTTPS, internal plugin endpoints explicitly blocked)
+{$INFRABRIDGE_CONTROL_HOST:control.localhost} {
+	encode zstd gzip
+
+	# Block internal frp plugin and admin routes from external access
+	@internal path /api/v1/internal/*
+	handle @internal {
+		respond "Forbidden" 403
+	}
+
+	handle {
+		reverse_proxy tunnel-controller:3001 {
+			header_up X-Forwarded-Host {host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
+
+# Wildcard tunnel data plane (*.dev.<domain>)
+*.{$INFRABRIDGE_DOMAIN:dev.localhost} {
+	# Caddy automatically handles HTTP, HTTPS, WebSocket upgrades, and SSE streaming
+	reverse_proxy tunnel-gateway:8080 {
+		header_up Host {host}
+		header_up X-Forwarded-Host {host}
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+
+	handle_errors {
+		@bad_gateway expression `{err.status_code} == 502 || {err.status_code} == 503`
+		respond @bad_gateway "InfraBridge: Tunnel unavailable or offline" 502
+	}
+}

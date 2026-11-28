@@ -1,0 +1,14 @@
+version: 1
+
+project:
+  name: expo-app
+
+tunnel:
+  enabled: true
+  hostnameMode: persistent
+  localHost: 127.0.0.1
+  localPort: 8081
+  protocol: http
+
+development:
+  command: npx expo start --port 8081

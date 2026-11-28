@@ -1,0 +1,14 @@
+version: 1
+
+project:
+  name: fastapi-app
+
+tunnel:
+  enabled: true
+  hostnameMode: persistent
+  localHost: 127.0.0.1
+  localPort: 8000
+  protocol: http
+
+development:
+  command: uvicorn main:app --host 127.0.0.1 --port 8000 --reload

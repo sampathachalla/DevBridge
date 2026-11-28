@@ -148,6 +148,7 @@ export class AgentHub {
       if (current?.connectionId === connectionId) {
         this.connections.delete(instanceId);
       }
+      if (!this.db.open) return;
       const closedAt = new Date().toISOString();
       this.db
         .prepare(

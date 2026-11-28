@@ -50,12 +50,33 @@ curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/summary \
 curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/metrics/latest \
   -H "Authorization: Bearer <SERVICE_TOKEN>"
 
+curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/network \
+  -H "Authorization: Bearer <SERVICE_TOKEN>"
+
+curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/disks \
+  -H "Authorization: Bearer <SERVICE_TOKEN>"
+
+curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/docker \
+  -H "Authorization: Bearer <SERVICE_TOKEN>"
+
 curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/containers \
   -H "Authorization: Bearer <SERVICE_TOKEN>"
 
 curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/services \
   -H "Authorization: Bearer <SERVICE_TOKEN>"
+
+curl -sS https://control.34.57.225.191.nip.io/api/v1/instances/<INSTANCE_ID>/history \
+  -H "Authorization: Bearer <SERVICE_TOKEN>"
 ```
+
+### Error Response Format
+
+All errors return JSON with `{ "error": "<ERROR_CODE>", "message": "<human-readable>" }`:
+- `401 UNAUTHORIZED` / `TOKEN_EXPIRED`: Missing, invalid, revoked, or expired bearer token.
+- `403 FORBIDDEN`: Missing required scope or instance not in `allowedInstanceIds`.
+- `404 NOT_FOUND`: Instance, container, service, or operation not found.
+- `409 DUPLICATE_INSTANCE` / `TOKEN_ALREADY_USED`: Enrollment conflict.
+- `502 AGENT_UNAVAILABLE`: Target agent is offline or operation timed out.
 
 ---
 

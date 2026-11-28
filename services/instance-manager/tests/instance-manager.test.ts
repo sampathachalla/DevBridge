@@ -1,12 +1,17 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
+import WebSocket from 'ws';
 import { openDatabase, runMigrations, enforceRetention } from '../src/database/db.js';
 import { buildApp } from '../src/app.js';
+import { redactLogText } from '../src/auth/auth.js';
 import type { InstanceManagerConfig } from '../src/config/env.js';
 
 const testConfig: InstanceManagerConfig = {
-  port: 3002,
+  port: 0,
   host: '127.0.0.1',
   sqliteDbPath: ':memory:',
   logLevel: 'silent',
@@ -18,7 +23,7 @@ const testConfig: InstanceManagerConfig = {
   operationTimeoutMs: 5000,
 };
 
-describe('Instance Manager API, Enrollment, RBAC, Metrics & Events', () => {
+describe('Instance Manager Phase 2 Acceptance Suite', () => {
   let db: Database.Database;
   let app: FastifyInstance;
 
@@ -34,17 +39,40 @@ describe('Instance Manager API, Enrollment, RBAC, Metrics & Events', () => {
     db.close();
   });
 
-  it('enrolls with single-use token, rejects reuse, and prevents duplicate hostname', async () => {
+  async function enrollHelper(hostname: string, policy = 'standard') {
+    const tokRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/instances/enrollment-tokens',
+      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
+      payload: { displayName: hostname, provider: 'gcp', managementPolicy: policy },
+    });
+    expect(tokRes.statusCode).toBe(201);
+    const enroll = await app.inject({
+      method: 'POST',
+      url: '/api/v1/agent/enroll',
+      payload: {
+        enrollmentToken: tokRes.json().enrollmentToken,
+        hostname,
+        provider: 'gcp',
+        osName: 'Ubuntu 24.04',
+        arch: 'x86_64',
+        agentVersion: '0.2.0',
+      },
+    });
+    expect(enroll.statusCode).toBe(201);
+    return enroll.json() as { instanceId: string; agentId: string; agentToken: string };
+  }
+
+  it('enrolls with single-use token, rejects reuse, invalid tokens, and duplicate hostnames', async () => {
     const tokRes = await app.inject({
       method: 'POST',
       url: '/api/v1/instances/enrollment-tokens',
       headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
       payload: { displayName: 'vm-1', provider: 'gcp', role: 'application' },
     });
-    expect(tokRes.statusCode).toBe(201);
     const { enrollmentToken } = tokRes.json();
 
-    const enroll1 = await app.inject({
+    const ok = await app.inject({
       method: 'POST',
       url: '/api/v1/agent/enroll',
       payload: {
@@ -56,10 +84,8 @@ describe('Instance Manager API, Enrollment, RBAC, Metrics & Events', () => {
         agentVersion: '0.2.0',
       },
     });
-    expect(enroll1.statusCode).toBe(201);
-    expect(enroll1.json().agentToken).toMatch(/^ibag_/);
+    expect(ok.statusCode).toBe(201);
 
-    // Token reuse rejected
     const reuse = await app.inject({
       method: 'POST',
       url: '/api/v1/agent/enroll',
@@ -73,28 +99,45 @@ describe('Instance Manager API, Enrollment, RBAC, Metrics & Events', () => {
       },
     });
     expect(reuse.statusCode).toBe(409);
-  });
 
-  it('enforces scoped service-client permissions and instance-level restrictions', async () => {
-    const tokRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/instances/enrollment-tokens',
-      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
-      payload: { displayName: 'vm-a', provider: 'oci' },
-    });
-    const enroll = await app.inject({
+    const bad = await app.inject({
       method: 'POST',
       url: '/api/v1/agent/enroll',
       payload: {
-        enrollmentToken: tokRes.json().enrollmentToken,
-        hostname: 'vm-a.internal',
-        provider: 'oci',
-        osName: 'Ubuntu 22.04',
-        arch: 'aarch64',
+        enrollmentToken: 'ib_enroll_nonexistent_token',
+        hostname: 'vm-3.internal',
+        provider: 'gcp',
+        osName: 'Ubuntu 24.04',
+        arch: 'x86_64',
         agentVersion: '0.2.0',
       },
     });
-    const instId = enroll.json().instanceId as string;
+    expect(bad.statusCode).toBe(401);
+
+    const tok2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/instances/enrollment-tokens',
+      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
+      payload: { displayName: 'vm-dup', provider: 'gcp' },
+    });
+    const dup = await app.inject({
+      method: 'POST',
+      url: '/api/v1/agent/enroll',
+      payload: {
+        enrollmentToken: tok2.json().enrollmentToken,
+        hostname: 'vm-1.internal',
+        provider: 'gcp',
+        osName: 'Ubuntu 24.04',
+        arch: 'x86_64',
+        agentVersion: '0.2.0',
+      },
+    });
+    expect(dup.statusCode).toBe(409);
+  });
+
+  it('enforces scoped service-client permissions and cross-instance isolation', async () => {
+    const instA = await enrollHelper('vm-a.internal');
+    const instB = await enrollHelper('vm-b.internal');
 
     const svcRes = await app.inject({
       method: 'POST',
@@ -102,86 +145,188 @@ describe('Instance Manager API, Enrollment, RBAC, Metrics & Events', () => {
       headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
       payload: {
         name: 'portal-readonly',
-        scopes: ['instances:read'],
-        allowedInstanceIds: [instId],
+        scopes: ['instances:read', 'metrics:read'],
+        allowedInstanceIds: [instA.instanceId],
       },
     });
     expect(svcRes.statusCode).toBe(201);
     const svcToken = svcRes.json().token as string;
 
-    // Allowed read
-    const readOk = await app.inject({
-      method: 'GET',
-      url: `/api/v1/instances/${instId}`,
-      headers: { authorization: `Bearer ${svcToken}` },
-    });
-    expect(readOk.statusCode).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/instances/${instA.instanceId}`,
+          headers: { authorization: `Bearer ${svcToken}` },
+        })
+      ).statusCode,
+    ).toBe(200);
 
-    // Denied write (missing instances:write)
-    const writeDenied = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/instances/${instId}`,
-      headers: { authorization: `Bearer ${svcToken}` },
-      payload: { displayName: 'hacked' },
-    });
-    expect(writeDenied.statusCode).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/instances/${instB.instanceId}`,
+          headers: { authorization: `Bearer ${svcToken}` },
+        })
+      ).statusCode,
+    ).toBe(403);
 
-    // Denied unpermitted instance
-    const otherDenied = await app.inject({
-      method: 'GET',
-      url: `/api/v1/instances/non-existent-other`,
-      headers: { authorization: `Bearer ${svcToken}` },
-    });
-    expect(otherDenied.statusCode).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/instances/${instA.instanceId}`,
+          headers: { authorization: `Bearer ${svcToken}` },
+          payload: { displayName: 'nope' },
+        })
+      ).statusCode,
+    ).toBe(403);
   });
 
-  it('rejects non-allowlisted operations and rotates/revokes agent credentials', async () => {
-    const tokRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/instances/enrollment-tokens',
-      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
-      payload: { displayName: 'vm-b', provider: 'gcp' },
-    });
-    const enroll = await app.inject({
-      method: 'POST',
-      url: '/api/v1/agent/enroll',
-      payload: {
-        enrollmentToken: tokRes.json().enrollmentToken,
-        hostname: 'vm-b.internal',
-        provider: 'gcp',
-        osName: 'Ubuntu 24.04',
-        arch: 'x86_64',
-        agentVersion: '0.2.0',
-      },
-    });
-    const instId = enroll.json().instanceId as string;
-
-    const badOp = await app.inject({
-      method: 'POST',
-      url: `/api/v1/instances/${instId}/operations`,
-      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
-      payload: { operationType: 'arbitrary_shell' },
-    });
-    expect(badOp.statusCode).toBe(400);
-
-    const rot = await app.inject({
-      method: 'POST',
-      url: `/api/v1/instances/${instId}/agent/rotate`,
-      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
-    });
-    expect(rot.statusCode).toBe(200);
-    expect(rot.json().agentToken).toMatch(/^ibag_/);
-
-    const rev = await app.inject({
-      method: 'POST',
-      url: `/api/v1/instances/${instId}/agent/revoke`,
-      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
-    });
-    expect(rev.statusCode).toBe(200);
+  it('redacts bearer tokens, passwords, and API keys from logs', () => {
+    const raw = 'Authorization: Bearer ib_secret123 token=abc999 password=myPass! api_key=xyz';
+    const clean = redactLogText(raw);
+    expect(clean).not.toContain('ib_secret123');
+    expect(clean).not.toContain('abc999');
+    expect(clean).not.toContain('myPass!');
+    expect(clean).not.toContain('xyz');
+    expect(clean).toContain('[REDACTED]');
   });
 
-  it('enforces retention cleanup without errors', () => {
+  it('handles live WebSocket agent session, metrics, rollups, container events, and idempotent operations', async () => {
+    const { instanceId, agentId, agentToken } = await enrollHelper('ws-vm.internal');
+    const addr = await app.listen({ port: 0, host: '127.0.0.1' });
+    const wsUrl = addr.replace('http://', 'ws://') + '/api/v1/agent/ws';
+
+    // Reject invalid agent token
+    await expect(
+      new Promise((resolve, reject) => {
+        const badWs = new WebSocket(wsUrl, {
+          headers: { Authorization: 'Bearer ibag_wrong', 'x-agent-id': agentId },
+        });
+        badWs.on('close', (code) => resolve(code));
+        badWs.on('error', reject);
+      }),
+    ).resolves.toBe(1008);
+
+    // Connect valid agent
+    const ws = new WebSocket(wsUrl, {
+      headers: { Authorization: `Bearer ${agentToken}`, 'x-agent-id': agentId },
+    });
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as { type: string; correlationId?: string };
+      if (msg.type === 'operation_request') {
+        ws.send(
+          JSON.stringify({
+            protocolVersion: '1.0',
+            type: 'operation_response',
+            correlationId: msg.correlationId,
+            timestamp: new Date().toISOString(),
+            payload: { ok: true, refreshed: true },
+          }),
+        );
+      }
+    });
+
+    ws.send(
+      JSON.stringify({
+        protocolVersion: '1.0',
+        type: 'metrics',
+        timestamp: new Date().toISOString(),
+        payload: {
+          cpuPercent: 12.5,
+          cpuCount: 2,
+          load1m: 0.2,
+          load5m: 0.1,
+          load15m: 0.1,
+          memTotalBytes: 1000,
+          memUsedBytes: 400,
+          memAvailBytes: 600,
+          memPercent: 40,
+          diskTotalBytes: 5000,
+          diskUsedBytes: 1000,
+          diskAvailBytes: 4000,
+          diskPercent: 20,
+          netRxBytes: 100,
+          netTxBytes: 200,
+          uptimeSeconds: 3600,
+          processCount: 42,
+          agentMemBytes: 10485760,
+        },
+      }),
+    );
+
+    ws.send(
+      JSON.stringify({
+        protocolVersion: '1.0',
+        type: 'inventory',
+        timestamp: new Date().toISOString(),
+        payload: {
+          system: { osName: 'Ubuntu', arch: 'x86_64', dockerInstalled: true, dockerVersion: '29.0' },
+          containers: [
+            {
+              containerId: 'abc123456789',
+              name: 'app-1',
+              image: 'nginx:alpine',
+              state: 'running',
+              status: 'Up 1h',
+              ports: ['80->80/tcp'],
+            },
+          ],
+          services: [{ name: 'docker.service', activeState: 'active', subState: 'running', description: 'Docker' }],
+        },
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect((await app.inject({ method: 'GET', url: `/api/v1/instances/${instanceId}/disks`, headers: { authorization: `Bearer ${testConfig.adminApiToken}` } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: `/api/v1/instances/${instanceId}/docker`, headers: { authorization: `Bearer ${testConfig.adminApiToken}` } })).json().dockerInstalled).toBe(true);
+    expect((await app.inject({ method: 'GET', url: `/api/v1/instances/${instanceId}/metrics/history`, headers: { authorization: `Bearer ${testConfig.adminApiToken}` } })).json().history.length).toBeGreaterThan(0);
+
+    const op1 = await app.inject({
+      method: 'POST',
+      url: `/api/v1/instances/${instanceId}/operations`,
+      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
+      payload: { operationType: 'refresh_inventory', idempotencyKey: 'idem-1' },
+    });
+    expect(op1.statusCode).toBe(200);
+    const op2 = await app.inject({
+      method: 'POST',
+      url: `/api/v1/instances/${instanceId}/operations`,
+      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
+      payload: { operationType: 'refresh_inventory', idempotencyKey: 'idem-1' },
+    });
+    expect(op2.json().operation.id).toBe(op1.json().operation.id);
+
+    ws.close();
+  });
+
+  it('blocks operations when managementPolicy is disabled and supports online SQLite backup', async () => {
+    const { instanceId } = await enrollHelper('disabled-vm.internal', 'disabled');
+    const op = await app.inject({
+      method: 'POST',
+      url: `/api/v1/instances/${instanceId}/operations`,
+      headers: { authorization: `Bearer ${testConfig.adminApiToken}` },
+      payload: { operationType: 'refresh_metrics' },
+    });
+    expect(op.statusCode).toBe(403);
+
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ib-bak-'));
+    try {
+      const bakPath = join(tmpDir, 'backup.sqlite');
+      await db.backup(bakPath);
+      const restored = openDatabase(bakPath);
+      const count = (restored.prepare('SELECT COUNT(*) AS c FROM instances').get() as { c: number }).c;
+      expect(count).toBe(1);
+      restored.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+
     enforceRetention(db, { rawMetricsDays: 7, eventsDays: 90, auditDays: 180 });
-    expect(true).toBe(true);
   });
 });

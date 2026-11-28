@@ -57,21 +57,49 @@ export async function registerRoutes(
   app.get('/api/v1/instance-management/openapi.json', async () => ({
     openapi: '3.1.0',
     info: { title: 'InfraBridge Instance Management API', version: '0.2.0' },
+    components: {
+      securitySchemes: {
+        bearerAuth: { type: 'http', scheme: 'bearer' },
+      },
+    },
+    security: [{ bearerAuth: [] }],
     paths: {
-      '/api/v1/instances': { get: { summary: 'List instances' } },
-      '/api/v1/instances/summary': { get: { summary: 'Fleet summary' } },
+      '/api/v1/instance-management/health': { get: { summary: 'Liveness probe' } },
+      '/api/v1/instance-management/ready': { get: { summary: 'Readiness probe (SQLite)' } },
+      '/api/v1/instance-management/version': { get: { summary: 'Service and protocol version' } },
+      '/api/v1/instances': { get: { summary: 'List registered instances' } },
+      '/api/v1/instances/summary': { get: { summary: 'Fleet summary by status and provider' } },
       '/api/v1/instances/enrollment-tokens': { post: { summary: 'Create single-use enrollment token' } },
-      '/api/v1/instances/{id}': { get: { summary: 'Get instance' }, patch: { summary: 'Update metadata/labels' }, delete: { summary: 'Deregister instance' } },
-      '/api/v1/instances/{id}/metrics': { get: { summary: 'Get metrics history' } },
-      '/api/v1/instances/{id}/metrics/latest': { get: { summary: 'Get latest metrics' } },
+      '/api/v1/instances/events': { get: { summary: 'Authenticated SSE event stream (supports Last-Event-ID)' } },
+      '/api/v1/instances/{id}': {
+        get: { summary: 'Get instance details' },
+        patch: { summary: 'Update displayName, role, managementPolicy, or labels' },
+        delete: { summary: 'Deregister instance and revoke agent' },
+      },
+      '/api/v1/instances/{id}/agent': { get: { summary: 'Get active agent metadata' } },
+      '/api/v1/instances/{id}/agent/rotate': { post: { summary: 'Rotate agent bearer credential' } },
+      '/api/v1/instances/{id}/agent/revoke': { post: { summary: 'Revoke agent credential and disconnect' } },
+      '/api/v1/instances/{id}/metrics': { get: { summary: 'Get raw or 1h rollup metrics' } },
+      '/api/v1/instances/{id}/metrics/latest': { get: { summary: 'Get latest metric sample' } },
+      '/api/v1/instances/{id}/metrics/history': { get: { summary: 'Get hourly metric rollups' } },
       '/api/v1/instances/{id}/inventory': { get: { summary: 'Get hardware & OS inventory' } },
+      '/api/v1/instances/{id}/network': { get: { summary: 'Get instance network interfaces and IPs' } },
+      '/api/v1/instances/{id}/disks': { get: { summary: 'Get instance disk inventory and usage' } },
+      '/api/v1/instances/{id}/docker': { get: { summary: 'Get Docker engine status and summary' } },
       '/api/v1/instances/{id}/containers': { get: { summary: 'List Docker containers' } },
-      '/api/v1/instances/{id}/containers/{containerId}/logs': { get: { summary: 'Fetch container logs' } },
+      '/api/v1/instances/{id}/containers/{containerId}': { get: { summary: 'Get single container details' } },
+      '/api/v1/instances/{id}/containers/{containerId}/logs': { get: { summary: 'Fetch redacted container logs' } },
       '/api/v1/instances/{id}/services': { get: { summary: 'List systemd services' } },
-      '/api/v1/instances/{id}/services/{serviceId}/logs': { get: { summary: 'Fetch service logs' } },
-      '/api/v1/instances/{id}/operations': { post: { summary: 'Dispatch allowlisted operation' }, get: { summary: 'List operations' } },
-      '/api/v1/instances/events': { get: { summary: 'Authenticated SSE event stream' } },
+      '/api/v1/instances/{id}/services/{serviceId}': { get: { summary: 'Get single systemd service' } },
+      '/api/v1/instances/{id}/services/{serviceId}/logs': { get: { summary: 'Fetch redacted service logs' } },
+      '/api/v1/instances/{id}/operations': {
+        post: { summary: 'Dispatch allowlisted operation (supports idempotencyKey)' },
+        get: { summary: { summary: 'List instance operations' } },
+      },
+      '/api/v1/operations/{operationId}': { get: { summary: 'Get operation status by ID' } },
+      '/api/v1/instances/{id}/history': { get: { summary: 'Get instance event history' } },
       '/api/v1/service-clients': { post: { summary: 'Create scoped API client credential' } },
+      '/api/v1/audit-logs': { get: { summary: 'List audit logs' } },
     },
   }));
 
@@ -543,6 +571,57 @@ export async function registerRoutes(
     };
   });
 
+  app.get('/api/v1/instances/:id/network', {
+    preHandler: requireScope('instances:read'),
+  }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const inst = db.prepare(`SELECT public_ips_json, private_ips_json FROM instances WHERE id = ?`).get(id) as
+      | { public_ips_json: string; private_ips_json: string }
+      | undefined;
+    if (!inst) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Instance not found' });
+    const latest = db
+      .prepare(`SELECT net_rx_bytes, net_tx_bytes, timestamp FROM instance_metrics WHERE instance_id = ? ORDER BY timestamp DESC LIMIT 1`)
+      .get(id);
+    return {
+      publicIps: JSON.parse(inst.public_ips_json || '[]'),
+      privateIps: JSON.parse(inst.private_ips_json || '[]'),
+      latestTraffic: latest ?? null,
+    };
+  });
+
+  app.get('/api/v1/instances/:id/disks', {
+    preHandler: requireScope('instances:read'),
+  }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const latest = db
+      .prepare(`SELECT disk_total_bytes, disk_used_bytes, disk_avail_bytes, disk_percent, timestamp FROM instance_metrics WHERE instance_id = ? ORDER BY timestamp DESC LIMIT 1`)
+      .get(id);
+    if (!latest) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Disk metrics not found' });
+    return { rootFilesystem: latest };
+  });
+
+  app.get('/api/v1/instances/:id/docker', {
+    preHandler: requireScope('containers:read'),
+  }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const inv = db
+      .prepare(`SELECT docker_installed, docker_version, docker_compose_available, updated_at FROM instance_inventory WHERE instance_id = ?`)
+      .get(id) as
+      | { docker_installed: number; docker_version: string | null; docker_compose_available: number; updated_at: string }
+      | undefined;
+    if (!inv) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Inventory not found' });
+    const counts = db
+      .prepare(`SELECT state, COUNT(*) AS count FROM instance_containers WHERE instance_id = ? GROUP BY state`)
+      .all(id);
+    return {
+      dockerInstalled: inv.docker_installed === 1,
+      dockerVersion: inv.docker_version,
+      dockerComposeAvailable: inv.docker_compose_available === 1,
+      containerCounts: counts,
+      updatedAt: inv.updated_at,
+    };
+  });
+
   // --- Containers & Services & On-Demand Redacted Logs ---
   app.get('/api/v1/instances/:id/containers', {
     preHandler: requireScope('containers:read'),
@@ -552,6 +631,17 @@ export async function registerRoutes(
       .prepare(`SELECT * FROM instance_containers WHERE instance_id = ? ORDER BY name ASC`)
       .all(id);
     return { containers };
+  });
+
+  app.get('/api/v1/instances/:id/containers/:containerId', {
+    preHandler: requireScope('containers:read'),
+  }, async (request, reply) => {
+    const { id, containerId } = request.params as { id: string; containerId: string };
+    const container = db
+      .prepare(`SELECT * FROM instance_containers WHERE instance_id = ? AND (container_id = ? OR name = ?) LIMIT 1`)
+      .get(id, containerId, containerId);
+    if (!container) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Container not found' });
+    return { container };
   });
 
   app.get('/api/v1/instances/:id/containers/:containerId/logs', {
@@ -590,6 +680,17 @@ export async function registerRoutes(
       .prepare(`SELECT * FROM instance_services WHERE instance_id = ? ORDER BY name ASC`)
       .all(id);
     return { services };
+  });
+
+  app.get('/api/v1/instances/:id/services/:serviceId', {
+    preHandler: requireScope('services:read'),
+  }, async (request, reply) => {
+    const { id, serviceId } = request.params as { id: string; serviceId: string };
+    const service = db
+      .prepare(`SELECT * FROM instance_services WHERE instance_id = ? AND name = ? LIMIT 1`)
+      .get(id, serviceId);
+    if (!service) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Service not found' });
+    return { service };
   });
 
   app.get('/api/v1/instances/:id/services/:serviceId/logs', {
@@ -705,6 +806,31 @@ export async function registerRoutes(
       .prepare(`SELECT * FROM instance_operations WHERE instance_id = ? ORDER BY created_at DESC LIMIT 50`)
       .all(id);
     return { operations: ops };
+  });
+
+  app.get('/api/v1/operations/:operationId', {
+    preHandler: requireScope('instances:read'),
+  }, async (request, reply) => {
+    const { operationId } = request.params as { operationId: string };
+    const op = db
+      .prepare(`SELECT * FROM instance_operations WHERE id = ? LIMIT 1`)
+      .get(operationId) as { instance_id: string } | undefined;
+    if (!op) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Operation not found' });
+    const allowed = request.apiAuth!.allowedInstanceIds;
+    if (allowed && !allowed.has(op.instance_id)) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Instance access denied' });
+    }
+    return { operation: op };
+  });
+
+  app.get('/api/v1/instances/:id/history', {
+    preHandler: requireScope('events:read'),
+  }, async (request) => {
+    const { id } = request.params as { id: string };
+    const rows = db
+      .prepare(`SELECT * FROM instance_events WHERE instance_id = ? ORDER BY id DESC LIMIT 100`)
+      .all(id);
+    return { history: rows };
   });
 
   // --- SSE Event Streaming (Authenticated + Last-Event-ID Replay + Heartbeat) ---

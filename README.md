@@ -214,6 +214,19 @@ When integrating a frontend + backend app (e.g., Vite/React + Express/Fastify/Fa
 | `infrabridge disconnect` | Stop local `frpc` processes and mark sessions disconnected |
 | `infrabridge hostname list` | List hostname allocations owned by your account |
 | `infrabridge hostname release <id> --yes` | Release an inactive hostname allocation |
+| `infrabridge instance list` | List monitored cloud/on-prem instances (`--json` supported) |
+| `infrabridge instance info <id>` | Show instance metadata and hardware/OS inventory |
+| `infrabridge instance status <id>` | Show instance connectivity and latest metrics |
+| `infrabridge instance register` | Create a single-use enrollment token for a new instance |
+| `infrabridge instance resources <id>` | Show latest CPU, memory, disk, and network metrics |
+| `infrabridge instance containers <id>` | List discovered Docker containers on an instance |
+| `infrabridge instance services <id>` | List discovered systemd services on an instance |
+| `infrabridge instance logs <id>` | Fetch redacted container or service logs (`--container` / `--service`) |
+| `infrabridge instance events` | Stream live instance events over SSE |
+| `infrabridge instance refresh <id>` | Trigger an on-demand inventory refresh |
+| `infrabridge instance unregister <id> --yes` | Deregister an instance and revoke its agent |
+
+For external portal integration (e.g., Employee Hub), see [docs/integration/instance-management-api.md](docs/integration/instance-management-api.md).
 
 ### Updating the CLI
 

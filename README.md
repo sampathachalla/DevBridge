@@ -210,6 +210,10 @@ When integrating a frontend + backend app (e.g., Vite/React + Express/Fastify/Fa
 | `infrabridge validate` | Validate `infrabridge.yaml` against JSON Schema |
 | `infrabridge connect` | Allocate/reuse hostnames, start `frpc`, and print public HTTPS URLs |
 | `infrabridge status` | Show locally running `frpc` tunnel processes (`RUNNING` / `STOPPED`) |
+| `infrabridge ports` | Show common development ports and whether each is available or in use |
+| `infrabridge ports --all` | Show every listening local TCP port |
+| `infrabridge ports --check <port>` | Check whether a specific local TCP port is available |
+| `infrabridge ports --available` | Suggest the first available port from `3000` through `9999` |
 | `infrabridge list` | List authorized tunnel sessions from the controller |
 | `infrabridge disconnect` | Stop local `frpc` processes and mark sessions disconnected |
 | `infrabridge hostname list` | List hostname allocations owned by your account |

@@ -75,7 +75,7 @@ deployment:
     web:
       # Built from the repository root: the app imports one module from api/.
       source: { repo: MindPros/VistorKioski, path: ., dockerfile: app/Dockerfile }
-      image: ghcr.io/sampathachalla/visitor-kiosk-web@sha256:162fc707d2b3cf58a6e738727e03ec253df38f539a55c11a7501db7c03b2539c
+      image: ghcr.io/sampathachalla/visitor-kiosk-web@sha256:5e36f37b9bb09e467ae7b10db5ee04e71e233f2564497d94d98fda5181aafa83
       port: 8080
       hostPort: 8301            # deployments/port-registry.yaml
       route: { type: public, path: / }
@@ -91,7 +91,6 @@ deployment:
           VITE_FIREBASE_MESSAGING_SENDER_ID: "397456762873"
           VITE_FIREBASE_APP_ID: "1:397456762873:web:57bca0ede1632540b73f28"
           VITE_FIREBASE_MEASUREMENT_ID: "G-3MLD846B4T"
-          VITE_KIOSK_ACCESS_KEY: "ak_admin-s-organization_f0fb2e078467d0329dd07301a7654a1c"
           VITE_SUPABASE_URL: "https://zjmzucxwsegoiibzaoyk.supabase.co"
           VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_yhF4HrMtuKYlZ3jxwgJNKg_vK1Pv--m"
   database:

@@ -97,7 +97,9 @@ export class TunnelControllerClient {
       const { service } = await this.request<{ service: { id: string } }>(
         'POST',
         `/projects/${tunnelProjectId}/services`,
-        { name: `${environment}-${route.service}`.slice(0, 48), protocol: 'http' },
+        // The tunnel project is already per environment, so the service is just the Compose name
+        // (hostname <project>-<environment>-<service>-<suffix>).
+        { name: route.service.slice(0, 48), protocol: 'http' },
         token,
       );
       const { allocation } = await this.request<{ allocation: { hostname: string } }>(

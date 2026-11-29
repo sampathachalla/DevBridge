@@ -11,7 +11,7 @@ deployment:
   services:
     handwriting-ocr:
       source: { repo: MindPros/proDetection, path: . }
-      image: ghcr.io/sampathachalla/handwriting-ocr@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/sampathachalla/handwriting-ocr@sha256:86205f1937415cbf00fa378b49e140dbf67b9b267f9841b0a851429d865f3961
       port: 8000
       hostPort: 8400            # deployments/port-registry.yaml
       route: { type: private, path: /api }
@@ -28,7 +28,7 @@ deployment:
         - "ocr-data:/app/data"
     web:
       source: { repo: MindPros/proDetection, path: app }
-      image: ghcr.io/sampathachalla/handwriting-web@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/sampathachalla/handwriting-web@sha256:8a5368df18c5e3d6ec6fc97364205181c4f21a470560b2924b193c38b0c72cef
       port: 80
       hostPort: 8401            # deployments/port-registry.yaml
       route: { type: public, path: / }

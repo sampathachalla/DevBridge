@@ -25,10 +25,12 @@ CREATE ROLE ib_project_roles NOLOGIN;
 -- environment. Not a superuser. PostgreSQL 16 lets it manage only the roles it creates.
 CREATE ROLE ib_provisioner LOGIN CREATEDB CREATEROLE PASSWORD :'provisioner_password';
 GRANT ib_project_roles TO ib_provisioner WITH ADMIN OPTION;
+-- PostgreSQL 16: let the provisioner act as the roles it creates, so it can make them database owners.
+ALTER ROLE ib_provisioner SET createrole_self_grant = 'set, inherit';
 
 -- Used by the deployment controller to queue backup and restore jobs, and nothing else.
 CREATE ROLE ib_ops_controller LOGIN PASSWORD :'ib_ops_password';
-CREATE DATABASE ib_ops OWNER postgres;
+CREATE DATABASE ib_ops;   -- owned by the admin role (POSTGRES_USER)
 REVOKE CONNECT ON DATABASE ib_ops FROM PUBLIC;
 GRANT CONNECT ON DATABASE ib_ops TO ib_ops_controller;
 

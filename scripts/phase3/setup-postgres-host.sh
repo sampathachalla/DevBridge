@@ -2,7 +2,10 @@
 # Prepares employeehub-a1-20260816-1635 for infrastructure/phase3/postgres/compose.yaml
 # (runbook step 3, before `docker compose up`). Creates only what is missing; never overwrites.
 #
-# - TLS: a local CA and a server certificate for 10.99.0.1 (R-08).
+# - TLS: a local CA and a server certificate for db.infrabridge.internal and 10.99.0.1 (R-08).
+#   Clients connect by the name: node-postgres sends no server name for a bare IP, so Node would
+#   check the certificate against "localhost". Each client host maps the name in /etc/hosts
+#   (containers: extra_hosts) to 10.99.0.1.
 # - Secrets: admin, provisioner and ib_ops_controller passwords, generated on this host.
 # Postgres refuses a private key it cannot read or that others can read. The Alpine image runs
 # as uid/gid 70, so keys and secrets are owner root, group 70, mode 0640.
@@ -29,13 +32,13 @@ if [[ ! -f "${TLS}/ca.key" ]]; then
 fi
 
 if [[ ! -f "${TLS}/server.key" ]]; then
-  openssl req -new -nodes -newkey rsa:3072 -subj "/CN=10.99.0.1" \
+  openssl req -new -nodes -newkey rsa:3072 -subj "/CN=db.infrabridge.internal" \
     -keyout "${TLS}/server.key" -out "${TLS}/server.csr" 2>/dev/null
   openssl x509 -req -in "${TLS}/server.csr" -CA "${TLS}/ca.crt" -CAkey "${TLS}/ca.key" -CAcreateserial \
     -days 825 -out "${TLS}/server.crt" \
-    -extfile <(printf 'subjectAltName=IP:10.99.0.1\nextendedKeyUsage=serverAuth\n') 2>/dev/null
+    -extfile <(printf 'subjectAltName=DNS:db.infrabridge.internal,IP:10.99.0.1\nextendedKeyUsage=serverAuth\n') 2>/dev/null
   rm -f "${TLS}/server.csr"
-  echo "created ${TLS}/server.crt for 10.99.0.1"
+  echo "created ${TLS}/server.crt for db.infrabridge.internal and 10.99.0.1"
 fi
 chown root:"$PG_GID" "${TLS}/server.key" && chmod 0640 "${TLS}/server.key"
 chmod 0644 "${TLS}/server.crt"

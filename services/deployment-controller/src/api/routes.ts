@@ -34,7 +34,14 @@ export async function registerRoutes(
   },
 ): Promise<void> {
   const { db, config, secrets, databases, events, orchestrator, backups, tunnels, resolveInstance } = deps;
-  const { requireScope } = createDeploymentAuth(db, config.adminApiToken);
+  const { requireScope, requireAdmin } = createDeploymentAuth(db, config.adminApiToken, {
+    issuer: config.githubOidcIssuer,
+    audience: config.githubOidcAudience,
+  });
+  const hasProjectAccess = (request: { depAuth?: { allowedProjectIds: Set<string> | null } }, projectId: string) =>
+    request.depAuth?.allowedProjectIds === null || Boolean(request.depAuth?.allowedProjectIds.has(projectId));
+  const hasEnvironmentAccess = (request: { depAuth?: { allowedEnvironment?: string } }, environment: string) =>
+    !request.depAuth?.allowedEnvironment || request.depAuth.allowedEnvironment === environment;
 
   const recordAudit = (
     actorId: string,
@@ -79,6 +86,7 @@ export async function registerRoutes(
     info: { title: 'InfraBridge Universal Deployment & Database API', version: '0.3.0' },
     paths: {
       '/api/v1/deploy-projects': { get: {}, post: {} },
+      '/api/v1/deployment-github-trusts': { get: {}, post: {} },
       '/api/v1/deployments/validate': { post: {} },
       '/api/v1/deployments/plan': { post: {} },
       '/api/v1/deployments': { get: {}, post: {} },
@@ -127,13 +135,62 @@ export async function registerRoutes(
     return reply.code(201).send({ id, name: body.name, token: rawToken, scopes: body.scopes });
   });
 
+  // --- GitHub Actions OIDC trust mapping ---
+  app.post('/api/v1/deployment-github-trusts', {
+    preHandler: requireAdmin,
+  }, async (request, reply) => {
+    const body = request.body as { repository: string; projectId: string; ref?: string; environment?: string };
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.repository ?? '')) {
+      return reply.code(400).send({ error: 'INVALID_REPOSITORY', message: 'repository must be owner/name' });
+    }
+    if (!db.prepare(`SELECT id FROM projects WHERE id = ?`).get(body.projectId)) {
+      return reply.code(404).send({ error: 'NOT_FOUND', message: 'Project not found' });
+    }
+    const ref = body.ref ?? 'refs/heads/main';
+    const environment = body.environment ?? 'production';
+    if (!ref.startsWith('refs/heads/') || !/^[A-Za-z0-9_.-]+$/.test(environment)) {
+      return reply.code(400).send({ error: 'INVALID_TRUST', message: 'Invalid ref or environment' });
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO github_oidc_trusts
+       (id, repository, ref, project_id, environment_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(repository, ref, environment_name) DO UPDATE SET
+         project_id = excluded.project_id, updated_at = excluded.updated_at`,
+    ).run(randomUUID(), body.repository, ref, body.projectId, environment, now, now);
+    return reply.code(201).send({
+      trust: db.prepare(
+        `SELECT id, repository, ref, project_id, environment_name, created_at, updated_at
+         FROM github_oidc_trusts WHERE repository = ? AND ref = ? AND environment_name = ?`,
+      ).get(body.repository, ref, environment),
+    });
+  });
+
+  app.get('/api/v1/deployment-github-trusts', {
+    preHandler: requireAdmin,
+  }, async () => ({
+    trusts: db.prepare(
+      `SELECT id, repository, ref, project_id, environment_name, created_at, updated_at
+       FROM github_oidc_trusts ORDER BY repository`,
+    ).all(),
+  }));
+
   // --- Projects & Environments ---
   app.post('/api/v1/deploy-projects', {
     preHandler: requireScope('projects:write'),
   }, async (request, reply) => {
     const body = request.body as { id?: string; name: string; repoUrl?: string; deploymentPolicy?: string };
-    const existing = db.prepare(`SELECT * FROM projects WHERE name = ?`).get(body.name);
-    if (existing) return reply.code(200).send({ project: existing });
+    const existing = db.prepare(`SELECT * FROM projects WHERE name = ?`).get(body.name) as { id: string } | undefined;
+    if (existing) {
+      if (!hasProjectAccess(request, existing.id)) {
+        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Repository is not trusted for this project' });
+      }
+      return reply.code(200).send({ project: existing });
+    }
+    if (request.depAuth!.allowedProjectIds !== null) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Scoped clients cannot create projects' });
+    }
     const id = body.id ?? randomUUID();
     const now = new Date().toISOString();
     db.prepare(
@@ -146,14 +203,22 @@ export async function registerRoutes(
 
   app.get('/api/v1/deploy-projects', {
     preHandler: requireScope('projects:read'),
-  }, async () => ({
-    projects: db.prepare(`SELECT * FROM projects ORDER BY created_at DESC LIMIT 100`).all(),
-  }));
+  }, async (request) => {
+    const allowed = request.depAuth!.allowedProjectIds;
+    return {
+      projects: allowed === null
+        ? db.prepare(`SELECT * FROM projects ORDER BY created_at DESC LIMIT 100`).all()
+        : [...allowed].map((id) => db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id)).filter(Boolean),
+    };
+  });
 
   app.get('/api/v1/deploy-projects/:id', {
     preHandler: requireScope('projects:read'),
   }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (!hasProjectAccess(request, id)) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Repository is not trusted for this project' });
+    }
     const project = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id);
     if (!project) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Project not found' });
     return { project };
@@ -217,6 +282,9 @@ export async function registerRoutes(
       secretRefs?: Array<{ id: string; version: number }>;
       healthCheck?: { service: string; path: string; port: number; timeoutSec: number };
     };
+    if (!hasProjectAccess(request, body.projectId) || !hasEnvironmentAccess(request, body.environment)) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Repository is not trusted for this deployment' });
+    }
     try {
       const targetInstanceId = await resolveInstance(body.targetInstanceId);
       let composeHash = 'none';
@@ -277,6 +345,10 @@ export async function registerRoutes(
       routeEnvironment?: Record<string, string>;
       hostnameMode?: 'persistent' | 'dynamic' | 'custom';
     };
+
+    if (!hasProjectAccess(request, body.projectId) || !hasEnvironmentAccess(request, body.environment)) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Repository is not trusted for this deployment' });
+    }
 
     if (body.idempotencyKey) {
       const existing = db
@@ -526,16 +598,26 @@ export async function registerRoutes(
 
   app.get('/api/v1/deployments', {
     preHandler: requireScope('deployments:read'),
-  }, async () => ({
-    deployments: db.prepare(`SELECT * FROM deployments ORDER BY created_at DESC LIMIT 100`).all(),
-  }));
+  }, async (request) => {
+    const allowed = request.depAuth!.allowedProjectIds;
+    return {
+      deployments: allowed === null
+        ? db.prepare(`SELECT * FROM deployments ORDER BY created_at DESC LIMIT 100`).all()
+        : [...allowed].flatMap((projectId) => db.prepare(
+          `SELECT * FROM deployments WHERE project_id = ? ORDER BY created_at DESC LIMIT 100`,
+        ).all(projectId)),
+    };
+  });
 
   app.get('/api/v1/deployments/:id', {
     preHandler: requireScope('deployments:read'),
   }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const dep = db.prepare(`SELECT * FROM deployments WHERE id = ?`).get(id);
+    const dep = db.prepare(`SELECT * FROM deployments WHERE id = ?`).get(id) as { project_id: string } | undefined;
     if (!dep) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Deployment not found' });
+    if (!hasProjectAccess(request, dep.project_id)) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Repository is not trusted for this project' });
+    }
     return { deployment: dep };
   });
 

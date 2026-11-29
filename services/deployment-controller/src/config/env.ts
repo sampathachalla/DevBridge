@@ -16,6 +16,8 @@ export interface DeploymentControllerConfig {
   /** HTTPS control URL the `ib-tunnel` sidecars on instances call. */
   tunnelPublicApiUrl?: string;
   frpcImage?: string;
+  githubOidcIssuer: string;
+  githubOidcAudience: string;
 }
 
 function intEnv(name: string, fallback: number): number {
@@ -52,5 +54,7 @@ export function loadConfig(): DeploymentControllerConfig {
       process.env.TUNNEL_PUBLIC_API_URL?.trim() ||
       (process.env.INFRABRIDGE_CONTROL_HOST?.trim() ? `https://${process.env.INFRABRIDGE_CONTROL_HOST.trim()}` : undefined),
     frpcImage: process.env.FRPC_IMAGE?.trim() || undefined,
+    githubOidcIssuer: process.env.GITHUB_OIDC_ISSUER?.trim() || 'https://token.actions.githubusercontent.com',
+    githubOidcAudience: process.env.GITHUB_OIDC_AUDIENCE?.trim() || 'infrabridge',
   };
 }

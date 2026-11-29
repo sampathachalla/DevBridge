@@ -2,12 +2,14 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
+import { authenticateGithubOidc } from './github-oidc.js';
 
 export interface AuthCtx {
   actorId: string;
   isAdmin: boolean;
   scopes: Set<string>;
   allowedProjectIds: Set<string> | null;
+  allowedEnvironment?: string;
 }
 
 declare module 'fastify' {
@@ -72,7 +74,11 @@ export class DeploymentEventBus extends EventEmitter {
   }
 }
 
-export function createDeploymentAuth(db: Database.Database, adminApiToken: string) {
+export function createDeploymentAuth(
+  db: Database.Database,
+  adminApiToken: string,
+  githubOidc: { issuer: string; audience: string },
+) {
   async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     const hdr = request.headers.authorization;
     const raw = hdr && hdr.startsWith('Bearer ') ? hdr.slice(7).trim() : '';
@@ -87,6 +93,11 @@ export function createDeploymentAuth(db: Database.Database, adminApiToken: strin
         scopes: new Set(['*']),
         allowedProjectIds: null,
       };
+      return;
+    }
+    const githubAuth = await authenticateGithubOidc(db, raw, githubOidc);
+    if (githubAuth) {
+      request.depAuth = githubAuth;
       return;
     }
     const row = db
@@ -124,5 +135,12 @@ export function createDeploymentAuth(db: Database.Database, adminApiToken: strin
     };
   }
 
-  return { requireScope };
+  async function requireAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    await authenticate(request, reply);
+    if (!reply.sent && !request.depAuth!.isAdmin) {
+      reply.code(403).send({ error: 'FORBIDDEN', message: 'Administrator access required' });
+    }
+  }
+
+  return { requireScope, requireAdmin };
 }

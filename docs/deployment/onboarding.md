@@ -225,3 +225,40 @@ manual stack.
 | `database.mode is managed, but no service lists DATABASE_URL under secrets` | No service asks for the database | Add `DATABASE_URL` to that service's `secrets` |
 | App cannot reach `db.infrabridge.internal` | Host is not a WireGuard peer, or the CA file is missing | Step 4.4 |
 | Public URL returns 404 right after deploy | The sidecar is still starting, or the app does not serve `/` | Wait a few seconds; check the app's real routes |
+# GitHub Actions without deployment secrets
+
+InfraBridge accepts short-lived GitHub Actions OIDC tokens. Application repositories do not need
+`INFRABRIDGE_DEPLOY_TOKEN`, database credentials, or application secrets. Runtime secrets remain in
+the InfraBridge secret store.
+
+Register each repository once with the deployment controller as an administrator:
+
+```bash
+curl -X POST https://control.34.57.225.191.nip.io/api/v1/deployment-github-trusts \
+  -H "Authorization: Bearer $ADMIN_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"repository":"sampathachalla/Employee_Hub","projectId":"<project-id>","ref":"refs/heads/main","environment":"production"}'
+```
+
+The controller verifies GitHub's signature, issuer, `infrabridge` audience, repository, exact branch,
+and expiry. It derives the allowed project from this mapping; a workflow cannot select another
+project by submitting a different ID.
+
+The application repository only needs this caller workflow:
+
+```yaml
+name: Deploy via InfraBridge
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  deploy:
+    uses: sampathachalla/DevBridge/.github/workflows/deploy-project.yml@feature/universal_deployment
+```
+
+The manifest still pins immutable image digests. Image-building workflows must update those digests
+before deployment; InfraBridge never pulls an unpinned `latest` tag.

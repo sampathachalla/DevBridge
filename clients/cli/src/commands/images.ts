@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +16,28 @@ const ROUTE_REFERENCE = /\$\{route:([A-Za-z0-9_-]+)\.url\}/g;
 // Used for a build-time route URL that does not exist yet (the first deployment of a project);
 // the build is repeated once the route is allocated.
 const PENDING_ROUTE = 'https://pending.invalid';
+
+/**
+ * Runs `docker buildx build`, streaming its output. Resolves undefined on success, or the last
+ * 40 output lines on failure.
+ */
+function runBuild(args: string[]): Promise<string[] | undefined> {
+  return new Promise((resolveRun) => {
+    const tail: string[] = [];
+    const keep = (chunk: Buffer, stream: NodeJS.WriteStream) => {
+      stream.write(chunk);
+      for (const line of chunk.toString('utf8').split('\n')) {
+        if (line.trim()) tail.push(line);
+        if (tail.length > 40) tail.shift();
+      }
+    };
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', (c: Buffer) => keep(c, process.stdout));
+    child.stderr.on('data', (c: Buffer) => keep(c, process.stderr));
+    child.on('error', (error) => resolveRun([`docker could not start: ${error.message}`]));
+    child.on('close', (code) => resolveRun(code === 0 ? undefined : tail));
+  });
+}
 
 /** `ghcr.io/owner/name@sha256:…` or `ghcr.io/owner/name:tag` → `ghcr.io/owner/name`. */
 function imageRepository(image: string): string {
@@ -97,8 +119,16 @@ export function registerImageCommands(program: Command): void {
           if (pending) result.unresolved.push(name);
           args.push('--push', '--metadata-file', metadata, context);
           console.log(`Building ${name} (${repository}:${tag}, linux/${arch})${pending ? ' with a pending route URL' : ''}`);
-          const run = spawnSync('docker', args, { stdio: 'inherit' });
-          if (run.status !== 0) throw new Error(`Image build failed for ${name}`);
+          const failure = await runBuild(args);
+          if (failure !== undefined) {
+            // In GitHub Actions, show the end of Docker's output as an error annotation on the run
+            // page (annotations are visible without opening the step log).
+            if (process.env.GITHUB_ACTIONS === 'true') {
+              const body = failure.join('\n').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+              console.log(`::error title=Image build failed for ${name}::${body}`);
+            }
+            throw new Error(`Image build failed for ${name}`);
+          }
           const digest = (JSON.parse(readFileSync(metadata, 'utf8')) as Record<string, string>)['containerimage.digest'];
           if (!digest || !/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error(`No digest for ${name}`);
           result.images[name] = `${repository}@${digest}`;

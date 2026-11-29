@@ -77,7 +77,7 @@ export class DeploymentEventBus extends EventEmitter {
 export function createDeploymentAuth(
   db: Database.Database,
   adminApiToken: string,
-  githubOidc: { issuer: string; audience: string },
+  githubOidc: { issuer: string; audience: string; workflow: string },
 ) {
   async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     const hdr = request.headers.authorization;

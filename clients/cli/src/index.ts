@@ -10,6 +10,7 @@ import { ApiError, ControllerApiClient } from './api-client/client.js';
 import { registerInstanceCommands } from './commands/instance.js';
 import { registerDeploymentCommands } from './commands/deploy.js';
 import { registerPortCommand } from './commands/ports.js';
+import { registerImageCommands } from './commands/images.js';
 import {
   clearCredentials,
   getOrCreateLocalProjectId,
@@ -359,6 +360,7 @@ hostnameCmd
 registerInstanceCommands(program);
 registerDeploymentCommands(program);
 registerPortCommand(program);
+registerImageCommands(program);
 
 program.parseAsync(process.argv).catch((err) => {
   if (err instanceof ApiError) {

@@ -1,5 +1,10 @@
 name: InfraBridge project deployment
 
+# Called by every project repository on push to main (docs/deployment/onboarding.md). It builds the
+# project's images, pushes them to ghcr with the calling repository's own GITHUB_TOKEN, and deploys
+# them through the Deployment Controller with a short-lived GitHub OIDC token. Project repositories
+# hold no InfraBridge secrets: the controller trusts a repository and branch (github_oidc_trusts)
+# and only tokens issued to this workflow.
 on:
   workflow_call:
     inputs:
@@ -18,15 +23,28 @@ on:
         required: false
         type: string
         default: https://control.34.57.225.191.nip.io
+      devbridge_ref:
+        description: DevBridge branch or tag providing the CLI
+        required: false
+        type: string
+        default: feature/universal_deployment
 
 permissions:
   contents: read
   id-token: write
+  packages: write
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
+    # One release at a time per project and environment; a newer push waits rather than cancels.
+    concurrency:
+      group: infrabridge-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      INFRABRIDGE_CONTROLLER_URL: ${{ inputs.controller_url }}
+      INFRABRIDGE_GITHUB_OIDC_AUDIENCE: infrabridge
     steps:
       - name: Check out project
         uses: actions/checkout@v4
@@ -35,7 +53,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: sampathachalla/DevBridge
-          ref: feature/universal_deployment
+          ref: ${{ inputs.devbridge_ref }}
           path: .infrabridge/devbridge
 
       - uses: actions/setup-node@v4
@@ -51,20 +69,46 @@ jobs:
           npm run build -w @infrabridge/cli
           echo "INFRABRIDGE_CLI=$PWD/clients/cli/dist/index.js" >> "$GITHUB_ENV"
 
-      - name: Request short-lived GitHub identity
-        shell: bash
-        run: |
-          oidc_response=$(curl --fail --silent --show-error \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=infrabridge")
-          oidc_token=$(printf '%s' "$oidc_response" | jq -er '.value')
-          echo "::add-mask::$oidc_token"
-          echo "INFRABRIDGE_DEPLOY_TOKEN=$oidc_token" >> "$GITHUB_ENV"
-
       - name: Validate deployment manifest
         run: node "$INFRABRIDGE_CLI" validate -f "${{ inputs.manifest }}"
 
-      - name: Deploy through InfraBridge
-        env:
-          INFRABRIDGE_CONTROLLER_URL: ${{ inputs.controller_url }}
-        run: node "$INFRABRIDGE_CLI" deploy "${{ inputs.environment }}" -f "${{ inputs.manifest }}"
+      # Builds for the target's architecture; arm64 targets build under QEMU emulation.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr with the repository's own token
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push images
+        run: node "$INFRABRIDGE_CLI" images build -f "${{ inputs.manifest }}" --environment "${{ inputs.environment }}" --output infrabridge-images.json
+
+      - name: Deploy
+        run: |
+          node "$INFRABRIDGE_CLI" deploy "${{ inputs.environment }}" -f "${{ inputs.manifest }}" \
+            --images infrabridge-images.json --wait \
+            --idempotency-key "gh-${{ github.run_id }}-${{ github.run_attempt }}"
+
+      # A service whose build needed another service's public URL before that URL existed (the
+      # project's first deployment) is rebuilt now that the route is allocated, then redeployed.
+      - name: Rebuild images that waited for a route URL
+        id: second-pass
+        run: |
+          pending=$(jq -r '.unresolved | join(",")' infrabridge-images.json)
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          if [ -n "$pending" ]; then
+            node "$INFRABRIDGE_CLI" images build -f "${{ inputs.manifest }}" --environment "${{ inputs.environment }}" \
+              --only "$pending" --output infrabridge-images-routes.json
+            jq -s '{images: (.[0].images + .[1].images), unresolved: .[1].unresolved}' \
+              infrabridge-images.json infrabridge-images-routes.json > infrabridge-images-final.json
+          fi
+
+      - name: Redeploy with route URLs
+        if: steps.second-pass.outputs.pending != ''
+        run: |
+          node "$INFRABRIDGE_CLI" deploy "${{ inputs.environment }}" -f "${{ inputs.manifest }}" \
+            --images infrabridge-images-final.json --wait \
+            --idempotency-key "gh-${{ github.run_id }}-${{ github.run_attempt }}-routes"

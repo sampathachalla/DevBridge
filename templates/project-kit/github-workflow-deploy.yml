@@ -1,56 +1,18 @@
 name: Deploy via InfraBridge
 
-# Validates the InfraBridge configs on every push and pull request to main.
-# The deploy step runs only when started by hand (Actions > Run workflow). Service images must be
-# built and pushed by this repository's image workflow before their digests are placed in the
-# InfraBridge manifest.
+# Builds this repository's images and deploys them through InfraBridge on every push to main.
+# No secrets: DevBridge's shared workflow uses the repository's own GITHUB_TOKEN for ghcr and a
+# short-lived GitHub OIDC token for the controller. One-time setup: docs/deployment/onboarding.md §8.
 on:
   push:
-    branches: [main]
-  pull_request:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+  id-token: write   # short-lived identity for the InfraBridge controller
+  packages: write   # push this repository's images to ghcr
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # @infrabridge/cli is not published to npm, so `npx @infrabridge/cli` would fail (or run
-      # whatever package someone else publishes under that name). Build it from DevBridge instead.
-      # For a private DevBridge repository, set the INFRABRIDGE_REPO_TOKEN secret (read-only access).
-      - uses: actions/checkout@v4
-        with:
-          repository: sampathachalla/DevBridge
-          ref: ${{ vars.INFRABRIDGE_DEVBRIDGE_REF || 'feature/universal_deployment' }}
-          token: ${{ secrets.INFRABRIDGE_REPO_TOKEN || github.token }}
-          path: .infrabridge/devbridge
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build the InfraBridge CLI
-        working-directory: .infrabridge/devbridge
-        run: |
-          npm ci --ignore-scripts
-          npm run build -w @infrabridge/shared-types
-          npm run build -w @infrabridge/config-validator
-          npm run build -w @infrabridge/cli
-          echo "INFRABRIDGE_CLI=$PWD/clients/cli/dist/index.js" >> "$GITHUB_ENV"
-
-      - name: Validate InfraBridge configs
-        run: |
-          node "$INFRABRIDGE_CLI" validate -f infrabridge.yaml
-          node "$INFRABRIDGE_CLI" validate -f infrabridge.deploy.yaml
-
-      - name: Deploy to production via DevBridge Controller
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          INFRABRIDGE_CONTROLLER_URL: ${{ secrets.INFRABRIDGE_CONTROLLER_URL }}
-          INFRABRIDGE_DEPLOY_TOKEN: ${{ secrets.INFRABRIDGE_DEPLOY_TOKEN }}
-        run: node "$INFRABRIDGE_CLI" deploy production -f infrabridge.deploy.yaml
+    uses: sampathachalla/DevBridge/.github/workflows/deploy-project.yml@feature/universal_deployment

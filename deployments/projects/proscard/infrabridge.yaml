@@ -51,6 +51,13 @@ deployment:
         - GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL
         - WALLET_LINK_SECRET
         - BRANDFETCH_CLIENT_ID
+      # The image includes the Expo web export (share pages), built against this API's public URL.
+      build:
+        args:
+          EXPO_PUBLIC_API_URL: "${route:api.url}"
+          EXPO_PUBLIC_OCI_API_URL: "${route:api.url}"
+          EXPO_PUBLIC_WEB_URL: "${route:api.url}"
+          EXPO_PUBLIC_BRANDFETCH_CLIENT_ID: "1id1eUPm4KfC5MIkeE8"
       migrate: { command: ["npm", "run", "db:migrate"] }
       volumes:
         - "./data:/app/secrets:ro"

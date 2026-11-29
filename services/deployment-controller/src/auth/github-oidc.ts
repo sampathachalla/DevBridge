@@ -11,6 +11,7 @@ interface GithubClaims {
   repository?: string;
   ref?: string;
   run_id?: string;
+  job_workflow_ref?: string;
 }
 
 interface Jwk extends JsonWebKey { kid?: string; alg?: string }
@@ -21,8 +22,8 @@ function decodePart<T>(value: string): T {
   return JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as T;
 }
 
-async function loadKeys(issuer: string): Promise<Jwk[]> {
-  if (cachedKeys && cachedKeys.expiresAt > Date.now()) return cachedKeys.keys;
+async function loadKeys(issuer: string, refresh = false): Promise<Jwk[]> {
+  if (!refresh && cachedKeys && cachedKeys.expiresAt > Date.now()) return cachedKeys.keys;
   const response = await fetch(`${issuer}/.well-known/jwks`);
   if (!response.ok) throw new Error('GitHub OIDC signing keys are unavailable');
   const body = await response.json() as { keys?: Jwk[] };
@@ -34,7 +35,7 @@ async function loadKeys(issuer: string): Promise<Jwk[]> {
 export async function authenticateGithubOidc(
   db: Database.Database,
   token: string,
-  options: { issuer: string; audience: string },
+  options: { issuer: string; audience: string; workflow: string },
 ): Promise<AuthCtx | undefined> {
   const parts = token.split('.');
   if (parts.length !== 3) return undefined;
@@ -54,7 +55,12 @@ export async function authenticateGithubOidc(
     return undefined;
   }
   if (!claims.repository || !claims.ref) return undefined;
-  const key = (await loadKeys(options.issuer)).find((candidate) => candidate.kid === header.kid);
+  // Only the shared DevBridge workflow may deploy; a project's own workflow cannot call the API.
+  if (!claims.job_workflow_ref?.startsWith(options.workflow)) return undefined;
+  // GitHub rotates its signing keys; an unknown key ID refreshes the cached set once.
+  const key =
+    (await loadKeys(options.issuer)).find((candidate) => candidate.kid === header.kid) ??
+    (await loadKeys(options.issuer, true)).find((candidate) => candidate.kid === header.kid);
   if (!key) return undefined;
   const valid = verify(
     'RSA-SHA256',
@@ -74,7 +80,7 @@ export async function authenticateGithubOidc(
   return {
     actorId: `github:${trust.id}:${claims.run_id ?? 'unknown'}`,
     isAdmin: false,
-    scopes: new Set(['projects:read', 'projects:write', 'deployments:read', 'deployments:create']),
+    scopes: new Set(['projects:read', 'projects:write', 'deployments:read', 'deployments:create', 'routes:read']),
     allowedProjectIds: new Set([trust.project_id]),
     allowedEnvironment: trust.environment_name,
   };

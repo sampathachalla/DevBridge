@@ -225,40 +225,56 @@ manual stack.
 | `database.mode is managed, but no service lists DATABASE_URL under secrets` | No service asks for the database | Add `DATABASE_URL` to that service's `secrets` |
 | App cannot reach `db.infrabridge.internal` | Host is not a WireGuard peer, or the CA file is missing | Step 4.4 |
 | Public URL returns 404 right after deploy | The sidecar is still starting, or the app does not serve `/` | Wait a few seconds; check the app's real routes |
-# GitHub Actions without deployment secrets
+## 8. Deploy on every push to main (GitHub Actions, no secrets)
 
-InfraBridge accepts short-lived GitHub Actions OIDC tokens. Application repositories do not need
-`INFRABRIDGE_DEPLOY_TOKEN`, database credentials, or application secrets. Runtime secrets remain in
-the InfraBridge secret store.
+Project repositories hold **no InfraBridge secrets**. On push to `main`, the project's workflow calls
+DevBridge's shared workflow (`.github/workflows/deploy-project.yml`), which:
 
-Register each repository once with the deployment controller as an administrator:
+1. builds every service that has a `source` (context `source.path`, Dockerfile `source.dockerfile`
+   relative to it, stage `source.target`, `build.args`) for `deployment.target.arch` (arm64 under
+   QEMU) and pushes it to ghcr tagged with the commit, using the repository's own `GITHUB_TOKEN`;
+2. deploys those exact digests (`infrabridge deploy --images … --wait`) with a short-lived GitHub
+   OIDC token, and fails the run unless the deployment succeeds;
+3. on a project's first deployment, rebuilds any image whose `build.args` needed another service's
+   `${route:<service>.url}` before it existed, and deploys again.
 
-```bash
-curl -X POST https://control.34.57.225.191.nip.io/api/v1/deployment-github-trusts \
-  -H "Authorization: Bearer $ADMIN_API_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"repository":"sampathachalla/Employee_Hub","projectId":"<project-id>","ref":"refs/heads/main","environment":"production"}'
-```
+The pinned digests in the manifest are what a manual `infrabridge deploy` uses; CI does not need to
+update them.
 
-The controller verifies GitHub's signature, issuer, `infrabridge` audience, repository, exact branch,
-and expiry. It derives the allowed project from this mapping; a workflow cannot select another
-project by submitting a different ID.
+**One-time setup per repository** (no secrets involved):
 
-The application repository only needs this caller workflow:
+1. Register the repository with the controller (admin token, once):
 
-```yaml
-name: Deploy via InfraBridge
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  deploy:
-    uses: sampathachalla/DevBridge/.github/workflows/deploy-project.yml@feature/universal_deployment
-```
+   ```bash
+   curl -X POST https://control.34.57.225.191.nip.io/api/v1/deployment-github-trusts \
+     -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"repository":"sampathachalla/Employee_Hub","projectId":"<project-id>","ref":"refs/heads/main","environment":"production"}'
+   ```
 
-The manifest still pins immutable image digests. Image-building workflows must update those digests
-before deployment; InfraBridge never pulls an unpinned `latest` tag.
+   The controller checks GitHub's signature, issuer, the `infrabridge` audience, expiry, the
+   repository and exact branch, and that the token was issued to DevBridge's
+   `deploy-project.yml` (`job_workflow_ref`), so a project's own workflow cannot call the API. The
+   project comes from this mapping; a workflow cannot choose another one.
+2. Let the repository push its images: on GitHub, each ghcr package → Package settings → *Manage
+   Actions access* → add the repository with **Write**. (Images stay private; deploy hosts pull with
+   their read-only login from step 4.3.)
+3. Add the caller workflow, `.github/workflows/infrabridge-deploy.yml` (also in
+   `templates/project-kit/github-workflow-deploy.yml`):
+
+   ```yaml
+   name: Deploy via InfraBridge
+   on:
+     push:
+       branches: [main]
+     workflow_dispatch:
+   permissions:
+     contents: read
+     id-token: write   # short-lived identity for the InfraBridge controller
+     packages: write   # push this repository's images to ghcr
+   jobs:
+     deploy:
+       uses: sampathachalla/DevBridge/.github/workflows/deploy-project.yml@feature/universal_deployment
+   ```
+
+Build-time values must be public (`build.args` end up in the image). Runtime secrets stay in the
+InfraBridge secret store (step 2) and never pass through GitHub.

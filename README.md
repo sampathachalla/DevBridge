@@ -306,7 +306,7 @@ cp ~/Desktop/MindPros/DevBridge/templates/project-kit/github-workflow-deploy.yml
    infrabridge validate -f infrabridge.deploy.yaml
    infrabridge deploy production -f infrabridge.deploy.yaml
    ```
-   Set `INFRABRIDGE_CONTROLLER_URL` and `INFRABRIDGE_DEPLOY_TOKEN` in the repository's GitHub Actions secrets. The workflow validates on every push and pull request to `main` and deploys only when run by hand.
+   On every push to `main`, the project's workflow calls DevBridge's shared workflow, which builds the images and deploys them with a short-lived GitHub OIDC token: no secrets in project repositories ([runbook §8](docs/deployment/onboarding.md)).
 
    The CLI compiles `deployment.services` into a restricted Compose manifest, resolves registered
    instance names through the Instance Manager, resolves named secrets at deployment time, runs

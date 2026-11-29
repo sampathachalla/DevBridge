@@ -9,23 +9,49 @@ import {
   type DeploymentServiceManifest,
 } from '../deployment/manifest-compiler.js';
 
-function getDeployConfig(explicitToken?: string, explicitUrl?: string) {
+// In GitHub Actions with INFRABRIDGE_GITHUB_OIDC_AUDIENCE set, the CLI authenticates with a fresh
+// GitHub OIDC token per request (they are short-lived), so no deploy token is stored anywhere.
+const githubOidcAudience = process.env.INFRABRIDGE_GITHUB_OIDC_AUDIENCE;
+let cachedOidc: { token: string; fetchedAt: number } | undefined;
+
+async function githubOidcToken(): Promise<string> {
+  if (cachedOidc && Date.now() - cachedOidc.fetchedAt < 60_000) return cachedOidc.token;
+  const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!url || !requestToken) {
+    console.error('GitHub OIDC is not available: grant the workflow `id-token: write`.');
+    process.exit(1);
+  }
+  const res = await fetch(`${url}&audience=${encodeURIComponent(githubOidcAudience!)}`, {
+    headers: { Authorization: `bearer ${requestToken}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as { value?: string };
+  if (!res.ok || !body.value) {
+    console.error(`Could not get a GitHub OIDC token (${res.status}).`);
+    process.exit(1);
+  }
+  cachedOidc = { token: body.value, fetchedAt: Date.now() };
+  return body.value;
+}
+
+export function getDeployConfig(explicitToken?: string, explicitUrl?: string) {
   const creds = loadCredentials();
   const baseUrl = (explicitUrl || process.env.INFRABRIDGE_CONTROLLER_URL || creds?.controllerUrl || '').replace(/\/+$/, '');
   const token = explicitToken || process.env.INFRABRIDGE_DEPLOY_TOKEN || process.env.ADMIN_API_TOKEN || creds?.token || '';
-  if (!baseUrl || !token) {
+  if (!baseUrl || (!token && !githubOidcAudience)) {
     console.error('Missing controller URL or token.');
     process.exit(1);
   }
   return { baseUrl, token };
 }
 
-async function req<T>(cfg: { baseUrl: string; token: string }, method: string, path: string, body?: unknown): Promise<T> {
+export async function req<T>(cfg: { baseUrl: string; token: string }, method: string, path: string, body?: unknown): Promise<T> {
+  const token = cfg.token || (githubOidcAudience ? await githubOidcToken() : '');
   const res = await fetch(`${cfg.baseUrl}/api/v1${path}`, {
     method,
     headers: {
       Accept: 'application/json',
-      Authorization: `Bearer ${cfg.token}`,
+      Authorization: `Bearer ${token}`,
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -38,6 +64,37 @@ async function req<T>(cfg: { baseUrl: string; token: string }, method: string, p
   return data as T;
 }
 
+const FINAL_STATUSES = new Set(['succeeded', 'failed', 'rolled_back', 'cancelled']);
+
+/** Follows a deployment until it finishes; exits non-zero unless it succeeded. */
+async function waitForDeployment(cfg: { baseUrl: string; token: string }, created: unknown): Promise<void> {
+  const record = created as { deployment?: { id?: string }; id?: string };
+  const id = record.deployment?.id ?? record.id;
+  if (!id) {
+    console.error('The controller did not return a deployment ID.');
+    process.exit(1);
+  }
+  const deadline = Date.now() + 50 * 60 * 1000; // the controller gives a release up to 47 minutes
+  let last = '';
+  while (Date.now() < deadline) {
+    const body = await req<{ deployment?: Record<string, unknown> }>(cfg, 'GET', `/deployments/${id}`);
+    const deployment = (body.deployment ?? body) as { status?: string; error_message?: string };
+    const status = String(deployment.status ?? 'unknown');
+    if (status !== last) {
+      console.log(`deployment ${id}: ${status}`);
+      last = status;
+    }
+    if (FINAL_STATUSES.has(status)) {
+      if (status === 'succeeded') return;
+      console.error(`Deployment ${status}${deployment.error_message ? `: ${deployment.error_message}` : ''}`);
+      process.exit(1);
+    }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  console.error(`Deployment ${id} did not finish in time.`);
+  process.exit(1);
+}
+
 export function registerDeploymentCommands(program: Command): void {
   program
     .command('deploy <environment>')
@@ -48,6 +105,8 @@ export function registerDeploymentCommands(program: Command): void {
     .option('--controller <url>', 'Controller URL')
     .option('--target <instance>', 'Target instance ID or name (overrides the manifest)')
     .option('--idempotency-key <key>', 'Return the existing deployment for this key instead of starting another')
+    .option('--images <file>', 'JSON from `infrabridge images build`: use these images instead of the manifest digests')
+    .option('--wait', 'Follow the deployment and exit non-zero unless it succeeds', false)
     .action(async (environment, opts) => {
       const cfg = getDeployConfig(opts.token, opts.controller);
       const yamlContent = readFileSync(resolve(process.cwd(), opts.file), 'utf8');
@@ -100,6 +159,17 @@ export function registerDeploymentCommands(program: Command): void {
         dep.composeFile && existsSync(resolve(process.cwd(), dep.composeFile))
           ? readFileSync(resolve(process.cwd(), dep.composeFile), 'utf8')
           : undefined;
+      if (opts.images) {
+        // Images built for this commit replace the digests pinned in the manifest.
+        const built = JSON.parse(readFileSync(resolve(process.cwd(), opts.images), 'utf8')) as {
+          images?: Record<string, string>;
+        };
+        for (const [service, image] of Object.entries(built.images ?? {})) {
+          if (!dep.services?.[service]) throw new Error(`--images names unknown service "${service}"`);
+          if (!/@sha256:[a-f0-9]{64}$/.test(image)) throw new Error(`--images: ${service} is not digest-pinned`);
+          dep.services[service]!.image = image;
+        }
+      }
       const compiled = dep.services ? compileDeploymentServices(dep.services, dep.database) : undefined;
       const composeYaml = explicitComposeYaml ?? compiled?.composeYaml;
 
@@ -146,6 +216,7 @@ export function registerDeploymentCommands(program: Command): void {
             : undefined),
       });
       console.log(JSON.stringify(result, null, 2));
+      if (opts.wait) await waitForDeployment(cfg, result);
     });
 
   const depCmd = program.command('deployment').description('Inspect and manage deployments');

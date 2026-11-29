@@ -37,6 +37,7 @@ export async function registerRoutes(
   const { requireScope, requireAdmin } = createDeploymentAuth(db, config.adminApiToken, {
     issuer: config.githubOidcIssuer,
     audience: config.githubOidcAudience,
+    workflow: config.githubOidcWorkflow,
   });
   const hasProjectAccess = (request: { depAuth?: { allowedProjectIds: Set<string> | null } }, projectId: string) =>
     request.depAuth?.allowedProjectIds === null || Boolean(request.depAuth?.allowedProjectIds.has(projectId));
@@ -939,9 +940,15 @@ export async function registerRoutes(
 
   app.get('/api/v1/routes', {
     preHandler: requireScope('routes:read'),
-  }, async () => ({
-    routes: db.prepare(`SELECT * FROM application_routes`).all(),
-  }));
+  }, async (request) => {
+    const allowed = request.depAuth!.allowedProjectIds;
+    return {
+      routes: allowed === null
+        ? db.prepare(`SELECT * FROM application_routes`).all()
+        : [...allowed].flatMap((projectId) =>
+          db.prepare(`SELECT * FROM application_routes WHERE project_id = ?`).all(projectId)),
+    };
+  });
 
   // --- Deployment SSE Stream ---
   app.get('/api/v1/deployments/events', {

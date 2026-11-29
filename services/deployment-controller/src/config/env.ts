@@ -18,6 +18,11 @@ export interface DeploymentControllerConfig {
   frpcImage?: string;
   githubOidcIssuer: string;
   githubOidcAudience: string;
+  /**
+   * Only tokens issued to this reusable workflow may deploy (the `job_workflow_ref` claim starts
+   * with it), so every deployment goes through the shared build-and-deploy workflow.
+   */
+  githubOidcWorkflow: string;
 }
 
 function intEnv(name: string, fallback: number): number {
@@ -56,5 +61,7 @@ export function loadConfig(): DeploymentControllerConfig {
     frpcImage: process.env.FRPC_IMAGE?.trim() || undefined,
     githubOidcIssuer: process.env.GITHUB_OIDC_ISSUER?.trim() || 'https://token.actions.githubusercontent.com',
     githubOidcAudience: process.env.GITHUB_OIDC_AUDIENCE?.trim() || 'infrabridge',
+    githubOidcWorkflow:
+      process.env.GITHUB_OIDC_WORKFLOW?.trim() || 'sampathachalla/DevBridge/.github/workflows/deploy-project.yml@',
   };
 }

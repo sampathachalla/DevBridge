@@ -13,7 +13,7 @@ deployment:
   strategy: recreate
   services:
     api:
-      source: { repo: PrepPros, path: api, dockerfile: Dockerfile, target: api }
+      source: { repo: PrepPros, path: ., dockerfile: Dockerfile, target: api }
       image: ghcr.io/sampathachalla/preppros-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
       port: 8000
       hostPort: 8500            # deployments/port-registry.yaml
@@ -35,7 +35,7 @@ deployment:
       migrate: { command: ["node", "prisma/deploy.mjs"] }
       volumes: []
     hermes-agent:
-      source: { repo: PrepPros, path: api/agent, dockerfile: Dockerfile, target: hermes-agent }
+      source: { repo: PrepPros, path: ., dockerfile: Dockerfile, target: hermes-agent }
       image: ghcr.io/sampathachalla/preppros-hermes-agent@sha256:0000000000000000000000000000000000000000000000000000000000000000
       port: 8642
       hostPort: 8501            # deployments/port-registry.yaml

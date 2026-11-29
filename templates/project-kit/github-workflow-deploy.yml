@@ -1,0 +1,23 @@
+name: Deploy via InfraBridge
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate InfraBridge configs
+        run: |
+          npx @infrabridge/cli validate -f infrabridge.yaml
+          npx @infrabridge/cli validate -f infrabridge.deploy.yaml
+
+      - name: Deploy to production via DevBridge Controller
+        env:
+          INFRABRIDGE_CONTROLLER_URL: ${{ secrets.INFRABRIDGE_CONTROLLER_URL }}
+          INFRABRIDGE_DEPLOY_TOKEN: ${{ secrets.INFRABRIDGE_DEPLOY_TOKEN }}
+        run: npx @infrabridge/cli deploy production -f infrabridge.deploy.yaml

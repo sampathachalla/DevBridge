@@ -1,0 +1,33 @@
+# EmployeeHub. Source: Desktop/EmployeeHub (branch infrabridge/onboarding).
+# Supabase is used only for user/auth data; all relational tables live in central infrabridge-postgres.
+version: 1
+project:
+  name: employee-hub
+hostnameMode: persistent
+deployment:
+  environments: [staging, production]
+  target:
+    instance: employeehub-a1-20260816-1640
+    arch: arm64
+  strategy: recreate
+  services:
+    api:
+      source: { repo: EmployeeHub, path: employee_hub_api, dockerfile: Dockerfile }
+      image: ghcr.io/sampathachalla/employee-hub-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      port: 8050
+      hostPort: 8100            # deployments/port-registry.yaml
+      route: { type: public, path: / }
+      healthCheck: { path: /health, timeoutSec: 60 }
+      env:
+        NODE_ENV: production
+        PORT: "8050"
+      secrets:
+        - DATABASE_URL
+        - SUPABASE_URL
+        - SUPABASE_SERVICE_ROLE_KEY
+      volumes: []
+  database:
+    # Central infrabridge-postgres (R-16); pgcrypto and pg_trgm come pre-installed.
+    # The connection string is injected as DATABASE_URL (sslmode=verify-full).
+    mode: managed
+    secretRef: DATABASE_URL

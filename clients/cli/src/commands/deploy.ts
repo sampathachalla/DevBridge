@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import type { Command } from 'commander';
 import { parseAndValidateConfig } from '@infrabridge/config-validator';
 import { loadCredentials } from '../credentials/store.js';
+import { registerLocalDbCommands } from './local-db.js';
 
 function getDeployConfig(explicitToken?: string, explicitUrl?: string) {
   const creds = loadCredentials();
@@ -123,6 +124,7 @@ export function registerDeploymentCommands(program: Command): void {
     const cfg = getDeployConfig(opts.token, opts.controller);
     console.log(JSON.stringify(await req(cfg, 'POST', `/databases/${databaseId}/backups`), null, 2));
   });
+  registerLocalDbCommands(dbCmd);
 
   const secCmd = program.command('secret').description('Manage encrypted secrets');
   secCmd.command('list').option('--token <token>').option('--controller <url>').action(async (opts) => {

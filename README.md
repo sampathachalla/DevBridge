@@ -273,3 +273,31 @@ npm run typecheck
 npm run build
 npm test
 ```
+
+---
+
+## 8. New Project Onboarding (3-YAML Template Kit)
+
+To onboard any new project to InfraBridge tunneling, centralized PostgreSQL, and universal deployment without modifying DevBridge code, copy the starter files from [`templates/project-kit/`](templates/project-kit/README.md):
+
+```bash
+cp -r ~/Desktop/MindPros/DevBridge/templates/project-kit/infrabridge*.yaml ./
+mkdir -p .github/workflows
+cp ~/Desktop/MindPros/DevBridge/templates/project-kit/github-workflow-deploy.yml .github/workflows/infrabridge-deploy.yml
+```
+
+1. **Tunneling (`infrabridge.yaml`)** — Exposes local ports over public HTTPS:
+   ```bash
+   infrabridge validate -f infrabridge.yaml
+   infrabridge connect
+   ```
+2. **Centralized Database (`infrabridge.db.yaml`)** — Provisions an isolated database, role, and `initSql` inside the single shared `infrabridge-local-postgres` container (`127.0.0.1:5440`) locally, mirroring `infrabridge-postgres` (`10.99.0.1:5432`) in production:
+   ```bash
+   infrabridge database sync-local -f infrabridge.db.yaml
+   ```
+3. **Universal Deployment (`infrabridge.deploy.yaml` + GitHub Actions)** — Validates and deploys via the DevBridge Deployment Controller (no SSH required):
+   ```bash
+   infrabridge validate -f infrabridge.deploy.yaml
+   infrabridge deploy production -f infrabridge.deploy.yaml
+   ```
+   Set `INFRABRIDGE_CONTROLLER_URL` and `INFRABRIDGE_DEPLOY_TOKEN` in the repository's GitHub Actions secrets for automatic deployment on push to `main`.

@@ -1,0 +1,17 @@
+# 1. Tunneling Configuration (DevBridge Phase 1)
+# Connect localhost services to public HTTPS endpoints without modifying DevBridge:
+#   infrabridge validate
+#   infrabridge connect
+version: 1
+
+project:
+  name: my-project
+
+services:
+  - name: api
+    tunnel:
+      enabled: true
+      hostnameMode: persistent
+      localHost: 127.0.0.1
+      localPort: 8000
+      protocol: http

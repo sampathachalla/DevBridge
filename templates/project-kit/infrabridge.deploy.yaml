@@ -1,0 +1,31 @@
+# 3. Universal Deployment Configuration (DevBridge Phase 3)
+# Triggers deployment via DevBridge Deployment Controller (no SSH required):
+#   infrabridge validate -f infrabridge.deploy.yaml
+#   infrabridge deploy production -f infrabridge.deploy.yaml
+version: 1
+
+project:
+  name: my-project
+
+hostnameMode: persistent
+
+deployment:
+  environments: [staging, production]
+  target:
+    instance: employeehub-a1-20260816-1640
+    arch: arm64
+  strategy: recreate
+  services:
+    api:
+      source: { repo: MindPros/my-project, path: ., dockerfile: Dockerfile }
+      image: ghcr.io/sampathachalla/my-project-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      port: 8000
+      hostPort: 8600
+      route: { type: public, path: / }
+      healthCheck: { path: /health, timeoutSec: 60 }
+      env:
+        NODE_ENV: production
+      secrets: [DATABASE_URL]
+  database:
+    mode: managed
+    secretRef: DATABASE_URL

@@ -1,0 +1,14 @@
+# 2. Centralized Database Configuration (Local + Production)
+# Provisions an isolated database inside the single shared PostgreSQL container:
+#   - Locally:    infrabridge database sync-local   (container: infrabridge-local-postgres)
+#   - Production: infrabridge-postgres              (host: db.infrabridge.internal / 10.99.0.1)
+version: 1
+
+project: my-project
+
+database:
+  mode: managed                  # "managed" (central Postgres) or "none"
+  name: ib_my_project_local      # Production uses ib_my_project_production
+  role: ib_my_project_local_app
+  initSql: db/init.sql           # Applied automatically when public schema has 0 tables
+  extensions: [pgcrypto, pg_trgm]

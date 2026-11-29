@@ -30,9 +30,6 @@ deployment:
         APPLE_WALLET_WWDR_PATH: /run/secrets/wallet/wwdr.pem
         GOOGLE_WALLET_SERVICE_ACCOUNT_PATH: /run/secrets/wallet/google-wallet.json
         GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/wallet/google-wallet-adc.json
-        # The manually deployed API still runs against the same database. Until it is retired,
-        # only it sends notifications; remove this line at cutover.
-        NOTIFICATION_WORKER_ENABLED: "false"
       # DATABASE_URL and DB_* come from the managed database; the rest are stored secrets.
       secrets:
         - DATABASE_URL

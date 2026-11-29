@@ -24,10 +24,6 @@ deployment:
         # The OCI API key file is placed once in this project's persistent data directory on the
         # host and mounted read-only (the deploy validator allows only ./data bind mounts).
         OCI_PRIVATE_KEY_PATH: /run/ib-data/oci_private.pem
-        # The manually deployed API still runs against the same database. Until it is retired,
-        # only it sends notifications; remove these two lines at cutover.
-        NOTIFICATION_SCHEDULER_DISABLED: "true"
-        NOTIFICATION_DELIVERY_DISABLED: "true"
       # DATABASE_URL and DB_* come from the managed database; the rest are stored secrets.
       secrets:
         - DATABASE_URL

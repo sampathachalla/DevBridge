@@ -98,6 +98,7 @@ describe('Phase 3 Deployment, Database, Secrets & Release Controller', () => {
       databaseProvider: testDatabaseProvider,
       operationDispatcher: testOperationDispatcher,
       backupQueue,
+      resolveInstance: async (requested) => requested,
     });
   });
 

@@ -17,6 +17,7 @@ import {
 } from '../auth/auth.js';
 import type { DeploymentOrchestrator } from '../deployments/orchestrator.js';
 import type { BackupQueue } from '../databases/backup-queue.js';
+import type { PublicRouteRequest, TunnelControllerClient } from '../deployments/tunnel-client.js';
 
 export async function registerRoutes(
   app: FastifyInstance,
@@ -28,9 +29,11 @@ export async function registerRoutes(
     events: DeploymentEventBus;
     orchestrator: DeploymentOrchestrator;
     backups?: BackupQueue;
+    tunnels: TunnelControllerClient;
+    resolveInstance: (requested: string) => Promise<string>;
   },
 ): Promise<void> {
-  const { db, config, secrets, databases, events, orchestrator, backups } = deps;
+  const { db, config, secrets, databases, events, orchestrator, backups, tunnels, resolveInstance } = deps;
   const { requireScope } = createDeploymentAuth(db, config.adminApiToken);
 
   const recordAudit = (
@@ -215,6 +218,7 @@ export async function registerRoutes(
       healthCheck?: { service: string; path: string; port: number; timeoutSec: number };
     };
     try {
+      const targetInstanceId = await resolveInstance(body.targetInstanceId);
       let composeHash = 'none';
       if (body.composeYaml) {
         composeHash = validateComposeSafety(body.composeYaml).hash;
@@ -232,7 +236,7 @@ export async function registerRoutes(
         plan: {
           projectId: body.projectId,
           environment: body.environment,
-          targetInstanceId: body.targetInstanceId,
+          targetInstanceId,
           currentReleaseId: env?.active_release_id ?? null,
           strategy: body.strategy ?? 'recreate',
           composeHash,
@@ -267,6 +271,11 @@ export async function registerRoutes(
       healthCheck?: { service: string; path: string; port: number; timeoutSec: number };
       /** `managed`: use (or provision) this project's database and inject DATABASE_URL and DB_*. */
       database?: { mode: 'managed'; logicalName?: string; serverId?: string };
+      secretNames?: string[];
+      migrations?: Array<{ service: string; command: string[] }>;
+      publicRoutes?: PublicRouteRequest[];
+      routeEnvironment?: Record<string, string>;
+      hostnameMode?: 'persistent' | 'dynamic' | 'custom';
     };
 
     if (body.idempotencyKey) {
@@ -277,6 +286,7 @@ export async function registerRoutes(
     }
 
     try {
+      const targetInstanceId = await resolveInstance(body.targetInstanceId);
       if (!body.composeYaml || !body.healthCheck) {
         throw new Error('composeYaml and healthCheck are required for deployments');
       }
@@ -300,6 +310,12 @@ export async function registerRoutes(
         verifyArchitectureCompatibility(body.targetArch, body.imageArches);
       }
 
+      const lockKey = `${body.projectId}:${body.environment}`;
+      const existingLock = db.prepare(`SELECT * FROM deployment_locks WHERE lock_key = ?`).get(lockKey);
+      if (existingLock) {
+        return reply.code(409).send({ error: 'DEPLOYMENT_LOCKED', message: 'A deployment is already in progress for this environment' });
+      }
+
       const databaseIds: string[] = [];
       if (body.database !== undefined) {
         if (body.database.mode !== 'managed') throw new Error('database.mode must be "managed"');
@@ -320,11 +336,56 @@ export async function registerRoutes(
         );
       }
 
-      const lockKey = `${body.projectId}:${body.environment}`;
-      const existingLock = db.prepare(`SELECT * FROM deployment_locks WHERE lock_key = ?`).get(lockKey);
-      if (existingLock) {
-        return reply.code(409).send({ error: 'DEPLOYMENT_LOCKED', message: 'A deployment is already in progress for this environment' });
+      const namedSecretRefs = (body.secretNames ?? []).map((name) => {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Invalid secret name "${name}"`);
+        const row = db
+          .prepare(
+            `SELECT id, current_version FROM secrets
+             WHERE project_id = ? AND (environment_name = ? OR environment_name IS NULL) AND name = ?
+             ORDER BY environment_name DESC LIMIT 1`,
+          )
+          .get(body.projectId, body.environment, name) as
+          | { id: string; current_version: number }
+          | undefined;
+        if (!row) throw new Error(`Required deployment secret "${name}" was not found`);
+        return { id: row.id, version: row.current_version };
+      });
+      const secretRefs = [...(body.secretRefs ?? []), ...namedSecretRefs];
+      const projectRow = db.prepare(`SELECT name FROM projects WHERE id = ?`).get(body.projectId) as
+        | { name: string }
+        | undefined;
+      if (!projectRow) throw new Error('Project not found');
+      const provisionedRoutes = await tunnels.ensureRoutes(
+        targetInstanceId,
+        body.projectId,
+        projectRow.name,
+        body.environment,
+        body.publicRoutes ?? [],
+        body.hostnameMode ?? 'persistent',
+      );
+      const routeEnv: Record<string, string> = {};
+      for (const [variable, serviceName] of Object.entries(body.routeEnvironment ?? {})) {
+        const route = provisionedRoutes.find((candidate) => candidate.service === serviceName);
+        if (!route) throw new Error(`Public route for service "${serviceName}" was not provisioned`);
+        routeEnv[variable] = route.publicUrl;
       }
+      db.transaction(() => {
+        for (const route of provisionedRoutes) {
+          db.prepare(
+            `DELETE FROM application_routes
+             WHERE project_id = ? AND environment_name = ? AND service_name = ?`,
+          ).run(body.projectId, body.environment, route.service);
+          db.prepare(
+            `INSERT INTO application_routes
+             (id, project_id, environment_name, service_name, hostname, target_instance_id,
+              target_port, tls_enabled, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'active', ?)`,
+          ).run(
+            randomUUID(), body.projectId, body.environment, route.service, route.hostname,
+            targetInstanceId, route.port, new Date().toISOString(),
+          );
+        }
+      }).immediate();
 
       const depId = randomUUID();
       const relId = randomUUID();
@@ -355,7 +416,7 @@ export async function registerRoutes(
           versionNumber,
           body.gitCommit ?? null,
           configHash,
-          body.targetInstanceId,
+          targetInstanceId,
           body.strategy ?? 'recreate',
           body.composeYaml ?? null,
           'created',
@@ -380,7 +441,7 @@ export async function registerRoutes(
           body.projectId,
           body.environment,
           relId,
-          body.targetInstanceId,
+          targetInstanceId,
           body.strategy ?? 'recreate',
           initialStatus,
           body.idempotencyKey ?? null,
@@ -389,10 +450,14 @@ export async function registerRoutes(
             configHash,
             versionNumber,
             previousReleaseId: env?.active_release_id ?? null,
-            secretRefs: body.secretRefs ?? [],
+            secretRefs,
             databaseIds,
             healthCheck: body.healthCheck,
             images: composePlan.images,
+            migrations: body.migrations ?? [],
+            routes: provisionedRoutes,
+            routeEnv,
+            hostnameMode: body.hostnameMode ?? 'persistent',
           }),
           now,
           now,

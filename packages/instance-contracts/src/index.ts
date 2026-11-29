@@ -156,6 +156,7 @@ export type DeployErrorCode =
   | 'UNSAFE_COMPOSE'
   | 'NOT_ALLOWED'
   | 'HEALTH_FAILED'
+  | 'MIGRATION_FAILED'
   | 'DOCKER_ERROR'
   | 'TIMEOUT';
 
@@ -177,6 +178,21 @@ export interface DeployComposeParams {
   env: Record<string, string>;
   strategy: 'recreate' | 'blue-green';
   healthCheck: DeploymentHealthCheck;
+  migrations?: Array<{ service: string; command: string[] }>;
+  /**
+   * One `ib-tunnel-<service>` sidecar per public service. The sidecar creates and renews its own
+   * Tunnel Controller session with this instance's tunnel client token (secret).
+   */
+  tunnels?: Array<{
+    service: string;
+    port: number;
+    serviceId: string;
+    clientId: string;
+    apiUrl: string;
+    token: string;
+    mode: 'persistent' | 'dynamic' | 'custom';
+    image: string;
+  }>;
 }
 
 export interface DeployComposeResult {

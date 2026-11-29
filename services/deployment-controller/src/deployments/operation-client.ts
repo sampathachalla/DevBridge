@@ -57,3 +57,27 @@ export function createOperationDispatcher(
     },
   };
 }
+
+export async function resolveInstanceTarget(
+  baseUrl: string,
+  token: string,
+  requested: string,
+): Promise<string> {
+  const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/v1/instances`, {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body = (await response.json().catch(() => ({}))) as {
+    instances?: Array<{ id: string; displayName?: string; hostname?: string }>;
+    message?: string;
+  };
+  if (!response.ok) {
+    throw new Error(`Instance Manager lookup failed (${response.status}): ${body.message ?? 'unknown error'}`);
+  }
+  const matches = (body.instances ?? []).filter(
+    (instance) => instance.id === requested || instance.displayName === requested || instance.hostname === requested,
+  );
+  if (matches.length === 0) throw new Error(`Target instance "${requested}" is not registered`);
+  if (matches.length > 1) throw new Error(`Target instance name "${requested}" is ambiguous; use its ID`);
+  return matches[0]!.id;
+}

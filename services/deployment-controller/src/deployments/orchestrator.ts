@@ -7,6 +7,7 @@ import type {
 import type { DeploymentEventBus } from '../auth/auth.js';
 import type { DatabaseManager } from '../databases/database-manager.js';
 import type { SecretsManager } from '../secrets/secrets-manager.js';
+import type { HostnameMode, ProvisionedRoute, TunnelControllerClient } from './tunnel-client.js';
 import { validateComposeSafety } from './planner.js';
 import type { OperationDispatcher } from './operation-client.js';
 
@@ -36,12 +37,17 @@ interface DeploymentPlan {
   healthCheck?: DeployComposeParams['healthCheck'];
   /** Managed databases whose runtime credential is injected (DATABASE_URL, DB_*). */
   databaseIds?: string[];
+  migrations?: Array<{ service: string; command: string[] }>;
+  routes?: ProvisionedRoute[];
+  routeEnv?: Record<string, string>;
+  hostnameMode?: HostnameMode;
 }
 
 const FINAL_STATES = new Set(['succeeded', 'failed', 'rolled_back', 'cancelled']);
 
 export class DeploymentOrchestrator {
   private readonly activeRuns = new Set<string>();
+  private tunnelController?: TunnelControllerClient;
 
   constructor(
     private readonly db: Database.Database,
@@ -50,6 +56,17 @@ export class DeploymentOrchestrator {
     private readonly dispatcher: OperationDispatcher,
     private readonly databases?: DatabaseManager,
   ) {}
+
+  setTunnelController(tunnelController: TunnelControllerClient): void {
+    this.tunnelController = tunnelController;
+  }
+
+  /** Sidecar parameters for the release's public routes (none when it has no public service). */
+  private async sidecarsFor(instanceId: string, plan: DeploymentPlan) {
+    if (!plan.routes?.length) return [];
+    if (!this.tunnelController) throw new Error('Tunnel Controller is not configured');
+    return this.tunnelController.sidecars(instanceId, plan.routes, plan.hostnameMode ?? 'persistent');
+  }
 
   async run(deploymentId: string): Promise<void> {
     if (this.activeRuns.has(deploymentId)) return;
@@ -99,6 +116,8 @@ export class DeploymentOrchestrator {
         env,
         this.secrets.resolveForDeployment(deployment.project_id, deployment.environment_name, plan.secretRefs ?? []),
       );
+      Object.assign(env, plan.routeEnv ?? {});
+      const tunnels = await this.sidecarsFor(deployment.target_instance_id, plan);
       const compose = validateComposeSafety(release.compose_yaml);
       const deployParams: DeployComposeParams = {
         projectId: deployment.project_id,
@@ -111,6 +130,8 @@ export class DeploymentOrchestrator {
         env,
         strategy: deployment.strategy,
         healthCheck: plan.healthCheck,
+        migrations: plan.migrations ?? [],
+        tunnels,
       };
 
       await this.transition(deployment, 'starting_services', 'deploying');
@@ -199,6 +220,8 @@ export class DeploymentOrchestrator {
     }
     const deployment = this.getDeploymentForRelease(target.id);
     if (!deployment) throw new Error('No deployment record exists for this release');
+    const plan = JSON.parse(deployment.plan_json) as DeploymentPlan;
+    const tunnels = await this.sidecarsFor(target.target_instance_id, plan);
     const now = new Date().toISOString();
     this.db.prepare(`INSERT INTO deployment_locks (lock_key, deployment_id, acquired_at) VALUES (?, ?, ?)`)
       .run(lockKey, deployment.id, now);
@@ -211,6 +234,7 @@ export class DeploymentOrchestrator {
           environment: target.environment_name,
           targetReleaseId: target.id,
           actorId,
+          tunnels,
         },
         `rollback-${randomUUID()}`,
       );

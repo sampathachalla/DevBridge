@@ -462,6 +462,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
           requestedHostname: { type: 'string' },
           localHost: { type: 'string', minLength: 1 },
           localPort: { type: 'integer', minimum: 1, maximum: 65535 },
+          grantTtlSeconds: { type: 'integer', minimum: 60, maximum: 3600 },
         },
       },
     },
@@ -472,12 +473,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       requestedHostname,
       localHost = '127.0.0.1',
       localPort,
+      grantTtlSeconds,
     } = request.body as {
       serviceId: string;
       hostnameMode?: HostnameMode;
       requestedHostname?: string;
       localHost?: string;
       localPort: number;
+      grantTtlSeconds?: number;
     };
 
     const svc = db
@@ -507,7 +510,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       const sessionId = randomUUID();
       const proxyName = `ib-${sessionId.slice(0, 8)}`;
       const nowSec = Math.floor(Date.now() / 1000);
-      const expSec = nowSec + config.sessionGrantTtlSeconds;
+      if (grantTtlSeconds && !request.auth!.isAdmin) {
+        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Custom grant TTL requires admin access' });
+      }
+      const expSec = nowSec + (grantTtlSeconds ?? config.sessionGrantTtlSeconds);
       const expiresAt = new Date(expSec * 1000).toISOString();
 
       db.prepare(

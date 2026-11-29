@@ -112,7 +112,7 @@ the target shows the container healthy, and `curl https://<host>/health` returns
   - `POST /deployments/:id/approve` resumes the orchestrator.
   - `POST /releases/:id/rollback` sends `rollback_deployment`.
   - Every transition emits an SSE event on `/api/v1/deployments/events`.
-- [ ] T024 [US1] [Copilot] Add public HTTPS routing. The controller allocates a `persistent` hostname through the tunnel-controller API, and the helper adds an `ib-frpc` sidecar service to the release compose file, using a credential scoped to that tunnel. Record this as decision R-13 in `specs/001-phase3-universal-deployment/research.md`. Per AGENTS.md, do not change Caddy or DNS.
+- [x] T024 [US1] [Copilot] Add public HTTPS routing. The controller allocates a `persistent` hostname through the tunnel-controller API, and the helper adds an `ib-frpc` sidecar service to the release compose file, using a credential scoped to that tunnel. Record this as decision R-13 in `specs/001-phase3-universal-deployment/research.md`. Per AGENTS.md, do not change Caddy or DNS.
 - [ ] T025 [US1] [Copilot] In `clients/cli/src/commands/deploy.ts`, implement `deploy init`, `deploy validate`, `deploy plan <env>`, `deploy <env>` (sending an `idempotencyKey`), `deployment status`, `deployment logs` and `rollback <env>`. Register them in `clients/cli/src/index.ts`.
 - [ ] T026 [P] [US1] [Copilot] Create `scripts/phase3/install-agent.sh`.
   - It installs `/usr/local/bin/infrabridge-agent` as `root:root 0755` and keeps the previous binary as `.prev`.

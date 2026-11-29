@@ -4,6 +4,10 @@ import type { Command } from 'commander';
 import { parseAndValidateConfig } from '@infrabridge/config-validator';
 import { loadCredentials } from '../credentials/store.js';
 import { registerLocalDbCommands } from './local-db.js';
+import {
+  compileDeploymentServices,
+  type DeploymentServiceManifest,
+} from '../deployment/manifest-compiler.js';
 
 function getDeployConfig(explicitToken?: string, explicitUrl?: string) {
   const creds = loadCredentials();
@@ -42,7 +46,8 @@ export function registerDeploymentCommands(program: Command): void {
     .option('--dry-run', 'Show deployment plan without executing', false)
     .option('--token <token>', 'API token')
     .option('--controller <url>', 'Controller URL')
-    .option('--target <instanceId>', 'Target instance ID (overrides the manifest)')
+    .option('--target <instance>', 'Target instance ID or name (overrides the manifest)')
+    .option('--idempotency-key <key>', 'Return the existing deployment for this key instead of starting another')
     .action(async (environment, opts) => {
       const cfg = getDeployConfig(opts.token, opts.controller);
       const yamlContent = readFileSync(resolve(process.cwd(), opts.file), 'utf8');
@@ -53,8 +58,8 @@ export function registerDeploymentCommands(program: Command): void {
         image?: string;
         environments?: Record<string, { target: string; approvalRequired?: boolean }> | string[];
         target?: { instance: string; arch: string };
-        services?: Record<string, { port: number; route?: { type?: string }; healthCheck?: { path: string; timeoutSec?: number } }>;
-        database?: { mode?: string };
+        services?: Record<string, DeploymentServiceManifest>;
+        database?: { mode?: string; secretRef?: string };
       };
       // Two manifest shapes: a map of environments with their own target, or (Phase 3) a list of
       // environment names that share deployment.target.
@@ -71,6 +76,7 @@ export function registerDeploymentCommands(program: Command): void {
         process.exit(1);
       }
       if (opts.target) envCfg = { ...envCfg, target: opts.target };
+      const targetInstanceId = envCfg.target;
 
       // The health check: the first public service with one, else the first service with one.
       const services = Object.entries(dep.services ?? {});
@@ -90,16 +96,18 @@ export function registerDeploymentCommands(program: Command): void {
       const { project } = await req<{ project: { id: string } }>(cfg, 'POST', '/deploy-projects', {
         name: parsed.project.name,
       });
-      const composeYaml =
+      const explicitComposeYaml =
         dep.composeFile && existsSync(resolve(process.cwd(), dep.composeFile))
           ? readFileSync(resolve(process.cwd(), dep.composeFile), 'utf8')
           : undefined;
+      const compiled = dep.services ? compileDeploymentServices(dep.services, dep.database) : undefined;
+      const composeYaml = explicitComposeYaml ?? compiled?.composeYaml;
 
       if (opts.dryRun) {
         const plan = await req(cfg, 'POST', '/deployments/plan', {
           projectId: project.id,
           environment,
-          targetInstanceId: envCfg.target,
+          targetInstanceId,
           strategy: dep.strategy ?? 'recreate',
           composeYaml,
           approvalRequired: envCfg.approvalRequired,
@@ -109,7 +117,7 @@ export function registerDeploymentCommands(program: Command): void {
       }
       if (!composeYaml) {
         console.error(
-          'deployment.composeFile is required: the controller deploys a Compose file (generating one from deployment.services is not implemented yet).',
+          'The deployment must define deployment.services or deployment.composeFile.',
         );
         process.exit(1);
       }
@@ -117,13 +125,25 @@ export function registerDeploymentCommands(program: Command): void {
       const result = await req(cfg, 'POST', '/deployments', {
         projectId: project.id,
         environment,
-        targetInstanceId: envCfg.target,
+        targetInstanceId,
         strategy: dep.strategy ?? 'recreate',
         composeYaml,
         imageRef: dep.image,
         approvalRequired: envCfg.approvalRequired,
         healthCheck,
         database,
+        images: compiled?.images,
+        secretNames: compiled?.secretNames,
+        migrations: compiled?.migrations,
+        publicRoutes: compiled?.publicRoutes,
+        routeEnvironment: compiled?.routeEnvironment,
+        hostnameMode: parsed.hostnameMode ?? 'persistent',
+        // Re-running the same CI attempt returns its deployment instead of starting a second one.
+        idempotencyKey:
+          opts.idempotencyKey ??
+          (process.env.GITHUB_RUN_ID
+            ? `gh-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`
+            : undefined),
       });
       console.log(JSON.stringify(result, null, 2));
     });
@@ -169,6 +189,37 @@ export function registerDeploymentCommands(program: Command): void {
     const cfg = getDeployConfig(opts.token, opts.controller);
     console.log(JSON.stringify(await req(cfg, 'GET', '/secrets'), null, 2));
   });
+  secCmd
+    .command('set <name>')
+    .description('Store a deployment secret for a project and environment; the value is read from stdin')
+    .requiredOption('--project <name>', 'Project name (project.name in the manifest)')
+    .requiredOption('--env <environment>', 'Environment, for example production')
+    .option('--token <token>')
+    .option('--controller <url>')
+    .action(async (name: string, opts) => {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        console.error('Secret names must be environment variable names (letters, digits, underscore).');
+        process.exit(1);
+      }
+      if (process.stdin.isTTY) console.error(`Enter the value for ${name}, then press Ctrl-D:`);
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+      const value = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+      if (!value) {
+        console.error('No value was given on stdin.');
+        process.exit(1);
+      }
+      const cfg = getDeployConfig(opts.token, opts.controller);
+      const { project } = await req<{ project: { id: string } }>(cfg, 'POST', '/deploy-projects', { name: opts.project });
+      const { secret } = await req<{ secret: { id: string; name: string; version: number } }>(cfg, 'POST', '/secrets', {
+        projectId: project.id,
+        environmentName: opts.env,
+        name,
+        category: 'application',
+        value,
+      });
+      console.log(`Stored ${secret.name} for ${opts.project}/${opts.env} (version ${secret.version}).`);
+    });
   secCmd
     .command('rotate <secretId>')
     .option('--token <token>')

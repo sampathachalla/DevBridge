@@ -10,6 +10,12 @@ export interface DeploymentControllerConfig {
   baseDomain: string;
   /** ib_ops_controller connection to infrabridge-postgres over WireGuard (R-15). Unset: backups return 503. */
   ibOpsDatabaseUrl?: string;
+  tunnelControllerUrl: string;
+  /** Enrolls one tunnel client per deployment target (the Tunnel Controller's bootstrap secret). */
+  tunnelEnrollmentSecret?: string;
+  /** HTTPS control URL the `ib-tunnel` sidecars on instances call. */
+  tunnelPublicApiUrl?: string;
+  frpcImage?: string;
 }
 
 function intEnv(name: string, fallback: number): number {
@@ -39,5 +45,12 @@ export function loadConfig(): DeploymentControllerConfig {
     instanceManagerUrl: process.env.INSTANCE_MANAGER_URL ?? 'http://instance-manager:3002',
     baseDomain: process.env.INFRABRIDGE_DOMAIN ?? 'dev.34.57.225.191.nip.io',
     ibOpsDatabaseUrl: process.env.IB_OPS_DATABASE_URL?.trim() || undefined,
+    tunnelControllerUrl: process.env.TUNNEL_CONTROLLER_URL ?? 'http://tunnel-controller:3001',
+    tunnelEnrollmentSecret:
+      process.env.TUNNEL_ENROLLMENT_SECRET?.trim() || process.env.ENROLLMENT_BOOTSTRAP_SECRET?.trim() || undefined,
+    tunnelPublicApiUrl:
+      process.env.TUNNEL_PUBLIC_API_URL?.trim() ||
+      (process.env.INFRABRIDGE_CONTROL_HOST?.trim() ? `https://${process.env.INFRABRIDGE_CONTROL_HOST.trim()}` : undefined),
+    frpcImage: process.env.FRPC_IMAGE?.trim() || undefined,
   };
 }

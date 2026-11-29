@@ -129,6 +129,12 @@ services:
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN}
       SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-${SESSION_SIGNING_SECRET}}
       INSTANCE_MANAGER_URL: http://instance-manager:3002
+      # Public routes for deployed services: one tunnel client per target instance is enrolled with
+      # the Tunnel Controller's bootstrap secret; `ib-tunnel` sidecars call the control host over HTTPS.
+      TUNNEL_CONTROLLER_URL: http://tunnel-controller:3001
+      TUNNEL_ENROLLMENT_SECRET: ${ENROLLMENT_BOOTSTRAP_SECRET}
+      TUNNEL_PUBLIC_API_URL: https://${INFRABRIDGE_CONTROL_HOST}
+      FRPC_IMAGE: ${FRPC_IMAGE:-}
       INFRABRIDGE_DOMAIN: ${INFRABRIDGE_DOMAIN}
       # Central infrabridge-postgres over WireGuard (this host is peer 10.99.0.2). The certificate
       # is issued for db.infrabridge.internal, so clients connect by that name, not the IP.

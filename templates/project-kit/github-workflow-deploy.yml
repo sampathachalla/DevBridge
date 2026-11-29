@@ -1,9 +1,9 @@
 name: Deploy via InfraBridge
 
 # Validates the InfraBridge configs on every push and pull request to main.
-# The deploy step runs only when started by hand (Actions > Run workflow): the controller cannot yet
-# deploy a `deployment.services` manifest (it needs composeYaml and healthCheck), see the
-# DevBridge handoff log.
+# The deploy step runs only when started by hand (Actions > Run workflow). Service images must be
+# built and pushed by this repository's image workflow before their digests are placed in the
+# InfraBridge manifest.
 on:
   push:
     branches: [main]

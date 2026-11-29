@@ -134,6 +134,34 @@ Each decision lists what was chosen, why, and what else was considered.
   - Off-instance storage is **documented only**: OCI Object Storage's free tier is a candidate.
     Nothing is configured without approval, because it may be paid infrastructure.
 
+### R-13: Public deployment routes use self-renewing tunnel sidecars
+
+- **Decision**: Public routes of deployed services come from the existing Tunnel Controller. At
+  deploy time the Deployment Controller allocates (or finds) a persistent hostname for each public
+  service, so `${route:<service>.url}` values are known before the release starts. The privileged
+  helper adds one `ib-tunnel-<service>` sidecar per public service. The sidecar (image built from
+  `clients/tunnel-client`) requests its own tunnel session, runs frpc, and requests a new session
+  whenever the gateway rejects its grant, so routes survive gateway restarts and network drops
+  while grants stay short-lived. The sidecar reaches the application over the Compose network, so
+  no public host port, project-specific Caddy rule or DNS change is needed.
+- **Identity**: The Deployment Controller enrolls one tunnel client per target instance (owner
+  `deploy-<instanceId>`) with the Tunnel Controller's bootstrap secret and keeps its token as an
+  encrypted secret (`tunnel-client:<instance>:<client>`). An instance's token can only manage that
+  instance's tunnel projects and hostnames.
+- **Secret handling**: The token reaches the instance in the operation payload and is written only
+  to the helper's root-owned release `.env`; the generated Compose file references it as
+  `${IB_TUNNEL_<n>_TOKEN}`. Every other sidecar value is a checked literal (no `$`, quotes or line
+  breaks). No grant is stored in the controller or on disk outside the sidecar's `/tmp`.
+- **Rollback and recovery**: Nothing is re-issued on rollback: the sidecar of the restored release
+  requests a fresh session itself, and persistent allocation keeps the public URL stable.
+- **Image**: `FRPC_IMAGE` must be a digest-pinned multi-architecture image built from
+  `clients/tunnel-client/Dockerfile`, which verifies the frp download against the release checksums.
+- **Alternatives**: Editing host Caddy (rejected by AGENTS.md), publishing the app on a public host
+  port (rejected: bypasses InfraBridge authorization), controller-issued grants mounted as files
+  (rejected: the agent only allows `./data` bind mounts, and the grant expires after the first
+  reconnect), or accepting expired grants on login (rejected: weakens the grant check for all
+  tunnels).
+
 ### R-14: Capacity thresholds by host role (added after the T005 preflight)
 
 **Status**: The user approved R-14 and R-15 on 2026-11-28.

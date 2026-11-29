@@ -22,8 +22,8 @@ deployment:
         API_BASE_URL: "${route:api.url}"
         DATABASE_SSL: "verify-full"
         DATABASE_SSL_CA_PATH: "/run/infrabridge/postgres-ca.crt"
-      # DATABASE_URL (and DB_*) come from the managed database; secrets listed here override them.
-      secrets: [JWT_SECRET, SECRETS_ENCRYPTION_KEY, FIREBASE_PROJECT_ID]
+      # DATABASE_URL (and DB_*) come from the managed database, not from a stored secret.
+      secrets: [DATABASE_URL, JWT_SECRET, SECRETS_ENCRYPTION_KEY, FIREBASE_PROJECT_ID]
       migrate: { command: ["npm", "run", "migrate"] }
       # The deploy validator allows this one bind mount outside ./data, read-only only.
       volumes:

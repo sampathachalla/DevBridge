@@ -51,6 +51,24 @@ type operationParams struct {
 	Service         string            `json:"service"`
 	TailLines       int               `json:"tailLines"`
 	HealthCheck     healthCheckParams `json:"healthCheck"`
+	Migrations      []migrationParams `json:"migrations"`
+	Tunnels         []tunnelParams    `json:"tunnels"`
+}
+
+type migrationParams struct {
+	Service string   `json:"service"`
+	Command []string `json:"command"`
+}
+
+type tunnelParams struct {
+	Service   string `json:"service"`
+	Port      int    `json:"port"`
+	ServiceID string `json:"serviceId"`
+	ClientID  string `json:"clientId"`
+	APIURL    string `json:"apiUrl"`
+	Token     string `json:"token"`
+	Mode      string `json:"mode"`
+	Image     string `json:"image"`
 }
 
 type healthCheckParams struct {

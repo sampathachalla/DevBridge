@@ -429,6 +429,7 @@ export async function registerRoutes(
       displayName?: string;
       role?: string;
       managementPolicy?: 'standard' | 'read_only' | 'disabled';
+      deploymentEnabled?: boolean;
       labels?: Record<string, string>;
     }) ?? {};
 
@@ -446,9 +447,17 @@ export async function registerRoutes(
          SET display_name = COALESCE(?, display_name),
              role = COALESCE(?, role),
              management_policy = COALESCE(?, management_policy),
+             deployment_enabled = COALESCE(?, deployment_enabled),
              updated_at = ?
          WHERE id = ?`,
-      ).run(body.displayName ?? null, body.role ?? null, body.managementPolicy ?? null, now, id);
+      ).run(
+        body.displayName ?? null,
+        body.role ?? null,
+        body.managementPolicy ?? null,
+        body.deploymentEnabled === undefined ? null : body.deploymentEnabled ? 1 : 0,
+        now,
+        id,
+      );
 
       if (body.labels) {
         db.prepare(`DELETE FROM instance_labels WHERE instance_id = ?`).run(id);
@@ -1007,6 +1016,7 @@ function formatInstance(db: Database.Database, row: Record<string, unknown>) {
     arch: row.arch,
     agentVersion: row.agent_version,
     managementPolicy: row.management_policy,
+    deploymentEnabled: row.deployment_enabled === 1,
     status: row.status,
     labels,
     registeredAt: row.registered_at,

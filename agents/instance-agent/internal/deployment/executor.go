@@ -123,17 +123,18 @@ func deployCompose(root string, params operationParams) (helperResponse, string,
 	}
 
 	if actionIsRollbackCompose(params) {
+		incomingEnv := params.Env
 		if env, readErr := os.ReadFile(filepath.Join(dir, ".env")); readErr == nil {
 			params.Env = parseEnvFile(string(env))
 		}
+		for key, value := range incomingEnv {
+			params.Env[key] = value
+		}
+		addTunnelEnvironment(&params)
 		if strategy, readErr := os.ReadFile(filepath.Join(dir, "strategy")); readErr == nil {
 			params.Strategy = strings.TrimSpace(string(strategy))
 		}
 	} else {
-		compose, err = addOwnershipLabels(compose, params)
-		if err != nil {
-			return helperResponse{}, "UNSAFE_COMPOSE", "could not label Compose services"
-		}
 		if err := os.MkdirAll(filepath.Join(filepath.Dir(dir), "data"), 0o700); err != nil {
 			return helperResponse{}, "DOCKER_ERROR", "could not create deployment data directory"
 		}
@@ -142,6 +143,17 @@ func deployCompose(root string, params operationParams) (helperResponse, string,
 			if err := os.Symlink(filepath.Join("..", "data"), dataLink); err != nil {
 				return helperResponse{}, "DOCKER_ERROR", "could not link persistent data directory"
 			}
+		}
+		compose, err = addTunnelSidecars(compose, &params)
+		if err != nil {
+			return helperResponse{}, "UNSAFE_COMPOSE", err.Error()
+		}
+		if err := validateCompose(compose, dir, volumePrefix(params)); err != nil {
+			return helperResponse{}, "UNSAFE_COMPOSE", err.Error()
+		}
+		compose, err = addOwnershipLabels(compose, params)
+		if err != nil {
+			return helperResponse{}, "UNSAFE_COMPOSE", "could not label Compose services"
 		}
 		if err := writePrivateFile(filepath.Join(dir, "compose.yaml"), compose); err != nil {
 			return helperResponse{}, "DOCKER_ERROR", "could not write Compose file"
@@ -177,6 +189,21 @@ func deployCompose(root string, params operationParams) (helperResponse, string,
 			message = fmt.Sprintf("image pull exceeded %s", pullTimeout)
 		}
 		return helperResponse{}, code, redact(message, params.Env)
+	}
+	for _, migration := range params.Migrations {
+		if !resourceNamePattern.MatchString(migration.Service) || len(migration.Command) == 0 {
+			return helperResponse{}, "NOT_ALLOWED", "migration service and command are required"
+		}
+		for _, argument := range migration.Command {
+			if argument == "" || strings.ContainsRune(argument, '\x00') {
+				return helperResponse{}, "NOT_ALLOWED", "migration command contains an invalid argument"
+			}
+		}
+		args := composeArgs(projectName, dir, "run", "--rm", migration.Service)
+		args = append(args, migration.Command...)
+		if _, code, message := runDocker(10*time.Minute, "docker", args...); code != "" {
+			return helperResponse{}, "MIGRATION_FAILED", redact(message, params.Env)
+		}
 	}
 
 	healthTimeout := validTimeout(params.HealthCheck.TimeoutSec)
@@ -221,10 +248,85 @@ func deployCompose(root string, params operationParams) (helperResponse, string,
 	return response, "", ""
 }
 
+// tunnelLiteralPattern limits values written literally into the sidecar's Compose environment:
+// no `$` (Compose would interpolate it), quotes, spaces or line breaks.
+var tunnelLiteralPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,200}$`)
+
+// addTunnelSidecars adds one `ib-tunnel-<service>` container per public service. The sidecar
+// (clients/tunnel-client) asks the Tunnel Controller for a session itself and renews it whenever
+// the gateway rejects its grant, so a deployed route survives gateway restarts. Its only secret,
+// the instance's tunnel client token, reaches it through the release's private .env file.
+func addTunnelSidecars(compose []byte, params *operationParams) ([]byte, error) {
+	if len(params.Tunnels) == 0 {
+		return compose, nil
+	}
+	var document map[string]interface{}
+	if err := yaml.Unmarshal(compose, &document); err != nil {
+		return nil, err
+	}
+	services, ok := document["services"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("services must be a map")
+	}
+	for index, tunnel := range params.Tunnels {
+		if !resourceNamePattern.MatchString(tunnel.Service) || services[tunnel.Service] == nil {
+			return nil, fmt.Errorf("tunnel service %q is not in Compose", tunnel.Service)
+		}
+		if tunnel.Port < 1 || tunnel.Port > 65535 {
+			return nil, fmt.Errorf("tunnel port is invalid")
+		}
+		if !hasImageDigest(tunnel.Image) || tunnel.Token == "" {
+			return nil, fmt.Errorf("tunnel image and credentials are required")
+		}
+		if !strings.HasPrefix(tunnel.APIURL, "https://") {
+			return nil, fmt.Errorf("tunnel API URL must use https")
+		}
+		for _, literal := range []string{tunnel.APIURL, tunnel.ClientID, tunnel.ServiceID, tunnel.Mode} {
+			if !tunnelLiteralPattern.MatchString(literal) {
+				return nil, fmt.Errorf("tunnel parameters contain invalid characters")
+			}
+		}
+		sidecarName := "ib-tunnel-" + tunnel.Service
+		if services[sidecarName] != nil {
+			return nil, fmt.Errorf("service name %q is reserved", sidecarName)
+		}
+		services[sidecarName] = map[string]interface{}{
+			"image":      tunnel.Image,
+			"restart":    "unless-stopped",
+			"depends_on": []interface{}{tunnel.Service},
+			"environment": map[string]interface{}{
+				"IB_TUNNEL_API":        tunnel.APIURL,
+				"IB_TUNNEL_TOKEN":      "${" + tunnelTokenVariable(index) + "}",
+				"IB_TUNNEL_CLIENT_ID":  tunnel.ClientID,
+				"IB_TUNNEL_SERVICE_ID": tunnel.ServiceID,
+				"IB_TUNNEL_LOCAL_HOST": tunnel.Service,
+				"IB_TUNNEL_LOCAL_PORT": strconv.Itoa(tunnel.Port),
+				"IB_TUNNEL_MODE":       tunnel.Mode,
+			},
+		}
+	}
+	document["services"] = services
+	addTunnelEnvironment(params)
+	return yaml.Marshal(document)
+}
+
+func tunnelTokenVariable(index int) string {
+	return fmt.Sprintf("IB_TUNNEL_%d_TOKEN", index)
+}
+
+func addTunnelEnvironment(params *operationParams) {
+	if params.Env == nil {
+		params.Env = map[string]string{}
+	}
+	for index, tunnel := range params.Tunnels {
+		params.Env[tunnelTokenVariable(index)] = tunnel.Token
+	}
+}
+
 const pullTimeout = 15 * time.Minute
 
 var (
-	healthPathPattern = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]*$`)
+	healthPathPattern  = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]*$`)
 	containerIDPattern = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
 )
 

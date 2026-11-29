@@ -61,6 +61,25 @@ Backups of every changed app file: /var/backups/infrabridge/<ts>-{visitorkioski,
 - After: container healthy; /health/db `{"status":"ok"}`; public visitor site /health 200; session
   from 10.99.0.12 over TLS. The old `visitor-db-tunnel.service` is now unused (left running).
 
+## EmployeeHub API deployed on iithawk-app-vm (2026-11-29 04:00–04:20 UTC)
+- Why iithawk: the image `sampath2504/employeehub-backend:latest` is published for linux/amd64
+  only, so the ARM64 OCI hosts cannot run it. The old upstream (a host outside the five) returned 502.
+- WireGuard peer `.11` added (hub allowlist now 3 peers); handshake ok; iithawk → 10.99.0.13 blocked.
+- MTU finding: from a Docker bridge container on GCP (wg0 MTU 1380), TCP to the database connected
+  but the TLS handshake stalled. Fixed with MSS clamping (`TCPMSS --clamp-mss-to-pmtu` on traffic
+  forwarded into wg0), now in configure-wireguard.sh as PostUp/PostDown for peers.
+- `~/employeehub` on iithawk: compose.prod.yml (repo), init.sql, secrets/oci_private.pem, .env.prod
+  (the API's settings with the central database's name, role and password; never printed).
+- `employee_hub_db_init` applied init.sql to the empty ib_employee_hub_production (64 tables); the API
+  reports `"db":"connected"`.
+- Gateway Caddy: the existing `api.34.57.225.191.nip.io` route now proxies to 10.128.0.2:8050
+  (backup under /var/backups/infrabridge/<ts>-caddy/); validated and reloaded; control plane still 200.
+  Clients keep the same URL, so the admin and mobile apps need no rebuild.
+- Exposure: GCP maps the public IP to the private one, so binding to 10.128.0.2 alone left port 8050
+  public. `infrabridge-employeehub-firewall.service` (systemd, iithawk) adds a DOCKER-USER rule that
+  drops new connections to 8050 unless they come from the gateway (10.128.0.4). Public 8050: blocked;
+  through the gateway: 200. proDetection on the same host: unchanged.
+
 ## Not done / open
 - WireGuard peers for cloud-tunnel-gateway and iithawk-app-vm; backup runner timer; controller
   registration of the databases and secrets (IB_OPS_DATABASE_URL); EmployeeHub schema.

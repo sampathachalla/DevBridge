@@ -81,6 +81,11 @@ chmod 0600 "$tmp_config"
     echo 'ListenPort = 51820'
     for rule in "${hub_rules_up[@]}"; do echo "PostUp = ${rule}"; done
     for rule in "${hub_rules_down[@]}"; do echo "PostDown = ${rule}"; done
+  else
+    # Docker containers send packets sized for a 1500-byte MTU, but wg0 is smaller (1380 on GCP).
+    # Without clamping, a container's TCP connects but its TLS handshake to the database stalls.
+    echo 'PostUp = iptables -t mangle -A FORWARD -o wg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu'
+    echo 'PostDown = iptables -t mangle -D FORWARD -o wg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu'
   fi
 
   while IFS='|' read -r peer_name public_key allowed_ip endpoint _source_ip; do

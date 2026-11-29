@@ -15,6 +15,8 @@ import {
   DeploymentEventBus,
   hashToken,
 } from '../auth/auth.js';
+import type { DeploymentOrchestrator } from '../deployments/orchestrator.js';
+import type { BackupQueue } from '../databases/backup-queue.js';
 
 export async function registerRoutes(
   app: FastifyInstance,
@@ -24,9 +26,11 @@ export async function registerRoutes(
     secrets: SecretsManager;
     databases: DatabaseManager;
     events: DeploymentEventBus;
+    orchestrator: DeploymentOrchestrator;
+    backups?: BackupQueue;
   },
 ): Promise<void> {
-  const { db, config, secrets, databases, events } = deps;
+  const { db, config, secrets, databases, events, orchestrator, backups } = deps;
   const { requireScope } = createDeploymentAuth(db, config.adminApiToken);
 
   const recordAudit = (
@@ -206,8 +210,9 @@ export async function registerRoutes(
       strategy?: 'recreate' | 'blue-green';
       composeYaml?: string;
       databases?: Array<{ name: string; mode: string }>;
-      secretRefs?: string[];
       approvalRequired?: boolean;
+      secretRefs?: Array<{ id: string; version: number }>;
+      healthCheck?: { service: string; path: string; port: number; timeoutSec: number };
     };
     try {
       let composeHash = 'none';
@@ -219,7 +224,9 @@ export async function registerRoutes(
       }
       const env = db
         .prepare(`SELECT * FROM project_environments WHERE project_id = ? AND name = ?`)
-        .get(body.projectId, body.environment) as { active_release_id: string | null; approval_required: number } | undefined;
+        .get(body.projectId, body.environment) as
+        | { active_release_id: string | null; approval_required: number }
+        | undefined;
 
       return {
         plan: {
@@ -231,6 +238,7 @@ export async function registerRoutes(
           composeHash,
           databases: body.databases ?? [],
           secretRefs: body.secretRefs ?? [],
+          healthCheck: body.healthCheck,
           approvalRequired: Boolean(body.approvalRequired || env?.approval_required),
         },
       };
@@ -255,6 +263,8 @@ export async function registerRoutes(
       gitCommit?: string;
       approvalRequired?: boolean;
       idempotencyKey?: string;
+      secretRefs?: Array<{ id: string; version: number }>;
+      healthCheck?: { service: string; path: string; port: number; timeoutSec: number };
     };
 
     if (body.idempotencyKey) {
@@ -265,9 +275,24 @@ export async function registerRoutes(
     }
 
     try {
-      let configHash = createHash('sha256').update(body.imageRef ?? 'default').digest('hex');
-      if (body.composeYaml) {
-        configHash = validateComposeSafety(body.composeYaml).hash;
+      if (!body.composeYaml || !body.healthCheck) {
+        throw new Error('composeYaml and healthCheck are required for deployments');
+      }
+      const composePlan = validateComposeSafety(body.composeYaml);
+      const configHash = composePlan.hash;
+      if (!composePlan.services.includes(body.healthCheck.service)) {
+        throw new Error('Health check service must be defined in Compose');
+      }
+      if (
+        !body.healthCheck.path.startsWith('/') ||
+        !Number.isInteger(body.healthCheck.port) ||
+        body.healthCheck.port < 1 ||
+        body.healthCheck.port > 65535 ||
+        !Number.isInteger(body.healthCheck.timeoutSec) ||
+        body.healthCheck.timeoutSec < 1 ||
+        body.healthCheck.timeoutSec > 600
+      ) {
+        throw new Error('Invalid deployment health check');
       }
       if (body.targetArch && body.imageArches) {
         verifyArchitectureCompatibility(body.targetArch, body.imageArches);
@@ -282,8 +307,13 @@ export async function registerRoutes(
       const depId = randomUUID();
       const relId = randomUUID();
       const now = new Date().toISOString();
-      const needsApproval = Boolean(body.approvalRequired);
-      const initialStatus = needsApproval ? 'awaiting_approval' : 'succeeded';
+      const env = db
+        .prepare(`SELECT active_release_id, approval_required FROM project_environments WHERE project_id = ? AND name = ?`)
+        .get(body.projectId, body.environment) as
+        | { active_release_id: string | null; approval_required: number }
+        | undefined;
+      const needsApproval = Boolean(body.approvalRequired || env?.approval_required);
+      const initialStatus = needsApproval ? 'awaiting_approval' : 'pending';
 
       const nextVerRow = db
         .prepare(`SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM releases WHERE project_id = ? AND environment_name = ?`)
@@ -291,14 +321,6 @@ export async function registerRoutes(
       const versionNumber = nextVerRow.max_ver + 1;
 
       db.transaction(() => {
-        if (needsApproval) {
-          db.prepare(`INSERT INTO deployment_locks (lock_key, deployment_id, acquired_at) VALUES (?, ?, ?)`).run(
-            lockKey,
-            depId,
-            now,
-          );
-        }
-
         db.prepare(
           `INSERT INTO releases (
             id, project_id, environment_name, version_number, git_commit, config_hash,
@@ -314,10 +336,10 @@ export async function registerRoutes(
           body.targetInstanceId,
           body.strategy ?? 'recreate',
           body.composeYaml ?? null,
-          needsApproval ? 'created' : 'active',
+          'created',
           request.depAuth!.actorId,
           now,
-          needsApproval ? null : now,
+          null,
         );
 
         if (body.imageRef) {
@@ -341,24 +363,27 @@ export async function registerRoutes(
           initialStatus,
           body.idempotencyKey ?? null,
           request.depAuth!.actorId,
-          JSON.stringify({ configHash, versionNumber }),
+          JSON.stringify({
+            configHash,
+            versionNumber,
+            previousReleaseId: env?.active_release_id ?? null,
+            secretRefs: body.secretRefs ?? [],
+            healthCheck: body.healthCheck,
+            images: composePlan.images,
+          }),
           now,
           now,
-          needsApproval ? null : now,
+          null,
         );
-
-        if (!needsApproval) {
-          db.prepare(
-            `UPDATE releases SET status = 'superseded' WHERE project_id = ? AND environment_name = ? AND id != ? AND status = 'active'`,
-          ).run(body.projectId, body.environment, relId);
-          db.prepare(
-            `UPDATE project_environments SET active_release_id = ?, updated_at = ? WHERE project_id = ? AND name = ?`,
-          ).run(relId, now, body.projectId, body.environment);
-        }
+        db.prepare(`INSERT INTO deployment_locks (lock_key, deployment_id, acquired_at) VALUES (?, ?, ?)`).run(
+          lockKey,
+          depId,
+          now,
+        );
       }).immediate();
 
       events.publish({
-        type: needsApproval ? 'deployment.awaiting_approval' : 'deployment.succeeded',
+        type: needsApproval ? 'deployment.awaiting_approval' : 'deployment.pending',
         projectId: body.projectId,
         deploymentId: depId,
         environmentName: body.environment,
@@ -366,10 +391,16 @@ export async function registerRoutes(
       });
       recordAudit(request.depAuth!.actorId, 'deployment.create', 'deployment', depId, 'success');
 
-      return reply.code(201).send({
+      const response = {
         deployment: db.prepare(`SELECT * FROM deployments WHERE id = ?`).get(depId),
         release: db.prepare(`SELECT * FROM releases WHERE id = ?`).get(relId),
-      });
+      };
+      if (!needsApproval) {
+        void orchestrator.run(depId).catch((error: unknown) => {
+          app.log.error({ err: error, deploymentId: depId }, 'Deployment orchestration failed');
+        });
+      }
+      return reply.code(201).send(response);
     } catch (err) {
       return reply.code(400).send({ error: 'DEPLOYMENT_ERROR', message: err instanceof Error ? err.message : String(err) });
     }
@@ -395,17 +426,13 @@ export async function registerRoutes(
         request.depAuth!.actorId,
         now,
       );
-      db.prepare(`UPDATE deployments SET status = 'succeeded', updated_at = ?, completed_at = ? WHERE id = ?`).run(now, now, id);
-      db.prepare(`UPDATE releases SET status = 'active', activated_at = ? WHERE id = ?`).run(now, dep.release_id);
-      db.prepare(`UPDATE releases SET status = 'superseded' WHERE project_id = ? AND environment_name = ? AND id != ? AND status = 'active'`).run(
-        dep.project_id,
-        dep.environment_name,
-        dep.release_id,
-      );
-      db.prepare(`DELETE FROM deployment_locks WHERE deployment_id = ?`).run(id);
+      db.prepare(`UPDATE deployments SET status = 'pending', updated_at = ? WHERE id = ?`).run(now, id);
     }).immediate();
 
-    events.publish({ type: 'deployment.succeeded', projectId: dep.project_id, deploymentId: id });
+    events.publish({ type: 'deployment.pending', projectId: dep.project_id, deploymentId: id });
+    void orchestrator.run(id).catch((error: unknown) => {
+      app.log.error({ err: error, deploymentId: id }, 'Approved deployment orchestration failed');
+    });
     return { deployment: db.prepare(`SELECT * FROM deployments WHERE id = ?`).get(id) };
   });
 
@@ -438,28 +465,14 @@ export async function registerRoutes(
     preHandler: requireScope('releases:rollback'),
   }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const target = db.prepare(`SELECT * FROM releases WHERE id = ?`).get(id) as
-      | { id: string; project_id: string; environment_name: string }
-      | undefined;
-    if (!target) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Release not found' });
-
-    const now = new Date().toISOString();
-    db.transaction(() => {
-      db.prepare(`UPDATE releases SET status = 'rolled_back' WHERE project_id = ? AND environment_name = ? AND status = 'active'`).run(
-        target.project_id,
-        target.environment_name,
-      );
-      db.prepare(`UPDATE releases SET status = 'active', activated_at = ? WHERE id = ?`).run(now, target.id);
-      db.prepare(`UPDATE project_environments SET active_release_id = ?, updated_at = ? WHERE project_id = ? AND name = ?`).run(
-        target.id,
-        now,
-        target.project_id,
-        target.environment_name,
-      );
-    }).immediate();
-
-    events.publish({ type: 'release.rolled_back', projectId: target.project_id, payload: { releaseId: target.id } });
-    return { release: db.prepare(`SELECT * FROM releases WHERE id = ?`).get(target.id) };
+    try {
+      const release = await orchestrator.rollback(id, request.depAuth!.actorId);
+      return { release };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Rollback failed';
+      const status = message === 'Release not found' ? 404 : message === 'DEPLOYMENT_LOCKED' ? 409 : 502;
+      return reply.code(status).send({ error: message === 'DEPLOYMENT_LOCKED' ? message : 'ROLLBACK_FAILED', message });
+    }
   });
 
   // --- Database Servers, Managed Databases & Backups ---
@@ -472,6 +485,7 @@ export async function registerRoutes(
       engine: 'postgresql' | 'mysql' | 'mariadb' | 'mongodb' | 'redis';
       host: string;
       port: number;
+      adminSecretId: string;
       tlsMode?: string;
     };
     const srv = databases.registerServer(body);
@@ -494,17 +508,24 @@ export async function registerRoutes(
       logicalName: string;
       databaseName: string;
     };
-    const res = databases.provisionManagedDatabase({
-      ownerId: request.depAuth!.actorId,
-      projectId: body.projectId,
-      environmentName: body.environmentName,
-      serverId: body.serverId,
-      logicalName: body.logicalName,
-      baseDatabaseName: body.databaseName,
-      actorId: request.depAuth!.actorId,
-    });
-    events.publish({ type: 'database.provisioned', projectId: body.projectId, environmentName: body.environmentName });
-    return reply.code(res.created ? 201 : 200).send(res);
+    try {
+      const res = await databases.provisionManagedDatabase({
+        ownerId: request.depAuth!.actorId,
+        projectId: body.projectId,
+        environmentName: body.environmentName,
+        serverId: body.serverId,
+        logicalName: body.logicalName,
+        baseDatabaseName: body.databaseName,
+        actorId: request.depAuth!.actorId,
+      });
+      events.publish({ type: 'database.provisioned', projectId: body.projectId, environmentName: body.environmentName });
+      return reply.code(res.created ? 201 : 200).send(res);
+    } catch (error) {
+      return reply.code(502).send({
+        error: 'DATABASE_PROVISION_FAILED',
+        message: secrets.redact(error instanceof Error ? error.message : 'Database provisioning failed'),
+      });
+    }
   });
 
   app.get('/api/v1/databases', {
@@ -531,42 +552,61 @@ export async function registerRoutes(
     return reply.code(201).send({ database: adopted });
   });
 
+  // Backups and restores are jobs that the runner on the database host executes (R-15).
+  // These routes only queue them and report their state; they never move data themselves.
+  const managedDatabaseName = (id: string): string | undefined =>
+    (db.prepare(`SELECT database_name FROM managed_databases WHERE id = ?`).get(id) as
+      | { database_name: string }
+      | undefined)?.database_name;
+
   app.post('/api/v1/databases/:id/backups', {
     preHandler: requireScope('databases:backup'),
   }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const bak = databases.recordBackup({
-      databaseId: id,
-      backupPath: `/backups/${id}-${Date.now()}.sql.enc`,
-      payloadBytes: Buffer.from(`-- logical backup metadata for ${id}`),
-      requestedBy: request.depAuth!.actorId,
-    });
-    events.publish({ type: 'database.backup_completed', payload: { databaseId: id } });
-    return reply.code(201).send({ backup: bak });
+    if (!backups) return reply.code(503).send({ error: 'BACKUPS_UNAVAILABLE', message: 'IB_OPS_DATABASE_URL is not configured' });
+    const databaseName = managedDatabaseName(id);
+    if (!databaseName) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Database not found' });
+    const job = await backups.enqueueBackup(databaseName, request.depAuth!.actorId);
+    recordAudit(request.depAuth!.actorId, 'database.backup_requested', 'database', id, 'success', { jobId: job.id });
+    events.publish({ type: 'database.backup_queued', payload: { databaseId: id, jobId: job.id } });
+    return reply.code(202).send({ backup: job });
   });
 
   app.get('/api/v1/databases/:id/backups', {
     preHandler: requireScope('databases:read'),
-  }, async (request) => {
+  }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    return {
-      backups: db.prepare(`SELECT * FROM database_backups WHERE database_id = ? ORDER BY created_at DESC`).all(id),
-    };
+    if (!backups) return reply.code(503).send({ error: 'BACKUPS_UNAVAILABLE', message: 'IB_OPS_DATABASE_URL is not configured' });
+    const databaseName = managedDatabaseName(id);
+    if (!databaseName) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Database not found' });
+    return { jobs: await backups.list(databaseName) };
   });
 
   app.post('/api/v1/databases/:id/restore', {
     preHandler: requireScope('databases:restore'),
   }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as { backupId: string; targetDatabaseName?: string };
-    const bak = db.prepare(`SELECT * FROM database_backups WHERE id = ? AND database_id = ?`).get(body.backupId, id);
-    if (!bak) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Backup not found' });
-    const isolatedTarget = body.targetDatabaseName || `restore_${id.slice(0, 8)}_${Date.now()}`;
-    recordAudit(request.depAuth!.actorId, 'database.restore', 'database', id, 'success', {
-      backupId: body.backupId,
-      isolatedTarget,
+    const body = (request.body ?? {}) as { backupId?: string };
+    if (!backups) return reply.code(503).send({ error: 'BACKUPS_UNAVAILABLE', message: 'IB_OPS_DATABASE_URL is not configured' });
+    const databaseName = managedDatabaseName(id);
+    if (!databaseName) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Database not found' });
+    if (!body.backupId || !/^[0-9a-f-]{36}$/i.test(body.backupId)) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'backupId must be a backup job id' });
+    }
+    const source = await backups.get(body.backupId);
+    if (!source || source.database_name !== databaseName || source.kind !== 'backup' || source.status !== 'succeeded') {
+      return reply.code(404).send({ error: 'NOT_FOUND', message: 'No succeeded backup with that id for this database' });
+    }
+    // Restores always go into a new isolated database (ib_synth_restore_<timestamp>); restoring
+    // over a live database is not supported in Phase 3.
+    const job = await backups.enqueueRestore(databaseName, source.id, request.depAuth!.actorId);
+    recordAudit(request.depAuth!.actorId, 'database.restore_requested', 'database', id, 'success', {
+      jobId: job.id,
+      backupId: source.id,
+      isolatedTarget: job.restore_target,
     });
-    return { status: 'restored_isolated', targetDatabaseName: isolatedTarget, backupId: body.backupId };
+    events.publish({ type: 'database.restore_queued', payload: { databaseId: id, jobId: job.id } });
+    return reply.code(202).send({ restore: job });
   });
 
   // --- Secrets (Metadata & Encrypted Write/Rotate; Never returns plaintext in list!) ---
@@ -662,6 +702,52 @@ export async function registerRoutes(
   }, async () => ({
     peers: db.prepare(`SELECT * FROM network_peers`).all(),
   }));
+
+  app.post('/api/v1/network-peers', {
+    preHandler: requireScope('networks:manage'),
+  }, async (request, reply) => {
+    const body = request.body as Record<string, unknown>;
+    if (Object.keys(body).some((key) => /private.?key/i.test(key))) {
+      return reply.code(400).send({ error: 'PRIVATE_KEY_REJECTED', message: 'Only a WireGuard public key may be submitted' });
+    }
+    if (
+      typeof body.instanceId !== 'string' ||
+      typeof body.overlayIp !== 'string' ||
+      typeof body.publicKey !== 'string'
+    ) {
+      return reply.code(400).send({ error: 'INVALID_PEER', message: 'instanceId, overlayIp, and publicKey are required' });
+    }
+    const ipMatch = /^10\.99\.0\.(\d{1,3})$/.exec(body.overlayIp);
+    const lastOctet = ipMatch ? Number(ipMatch[1]) : 0;
+    if (!ipMatch || lastOctet < 2 || lastOctet > 254) {
+      return reply.code(400).send({ error: 'INVALID_OVERLAY_IP', message: 'overlayIp must be an unused peer address in 10.99.0.0/24' });
+    }
+    if (
+      /private\s*key|begin .*key/i.test(body.publicKey) ||
+      !/^[A-Za-z0-9+/]{43}=$/.test(body.publicKey) ||
+      Buffer.from(body.publicKey, 'base64').length !== 32 ||
+      Buffer.from(body.publicKey, 'base64').toString('base64') !== body.publicKey
+    ) {
+      return reply.code(400).send({ error: 'INVALID_PUBLIC_KEY', message: 'publicKey must be a WireGuard public key, not a private key' });
+    }
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    try {
+      db.prepare(
+        `INSERT INTO network_peers (id, instance_id, overlay_ip, public_key, allowed_ips, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+      ).run(id, body.instanceId, body.overlayIp, body.publicKey, `${body.overlayIp}/32`, now);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+        return reply.code(409).send({ error: 'PEER_CONFLICT', message: 'Instance or overlay IP is already registered' });
+      }
+      throw error;
+    }
+    const peer = db.prepare(`SELECT * FROM network_peers WHERE id = ?`).get(id);
+    events.publish({ type: 'network_peer.registered', payload: { instanceId: body.instanceId, overlayIp: body.overlayIp } });
+    return reply.code(201).send({ peer });
+  });
 
   app.get('/api/v1/routes', {
     preHandler: requireScope('routes:read'),

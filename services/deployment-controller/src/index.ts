@@ -9,6 +9,8 @@ async function main(): Promise<void> {
 
   const app = await buildApp(db, config);
   app.log.info({ migrationsApplied: applied }, 'Deployment Controller SQLite initialized');
+  // Restart recovery runs in buildApp's onReady hook (DeploymentOrchestrator.recoverIncomplete):
+  // it asks the agent for deployment_status and then resumes or fails each interrupted deployment.
 
   const shutdown = async () => {
     await app.close();

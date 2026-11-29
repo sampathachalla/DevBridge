@@ -14,6 +14,7 @@ coverage/
 *.p12
 credentials.json
 .infrabridge/credentials.json
+infrastructure/phase3/wireguard/peers
 
 # SQLite databases
 *.sqlite
@@ -28,5 +29,10 @@ data/
 logs/
 tmp/
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tmp
+*.swp
 frpc*.toml
 !clients/tunnel-client/frpc.example.toml

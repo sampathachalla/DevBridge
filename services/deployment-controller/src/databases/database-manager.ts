@@ -1,13 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type Database from 'better-sqlite3';
+import { Client } from 'pg';
 import type { SecretsManager } from '../secrets/secrets-manager.js';
 
-const SAFE_IDENT = /^[a-z][a-z0-9_]{1,48}$/;
+const SAFE_IDENT = /^ib_[a-z0-9_]{1,40}$/;
 
 export function validateSqlIdentifier(name: string): string {
   const normalized = name.toLowerCase().replace(/-/g, '_');
   if (!SAFE_IDENT.test(normalized)) {
-    throw new Error(`Invalid SQL identifier: "${name}"`);
+    throw new Error('Database identifiers must match ^ib_[a-z0-9_]{1,40}$');
   }
   return normalized;
 }
@@ -22,10 +24,29 @@ export interface DatabaseProvider {
     password: string;
     tlsMode: string;
   }): string;
+  provision(params: {
+    adminConnectionString: string;
+    databaseName: string;
+    roleName: string;
+    password: string;
+  }): Promise<void>;
 }
 
 export class PostgresProvider implements DatabaseProvider {
   readonly engine = 'postgresql';
+
+  constructor(
+    private readonly createClient: (connectionString: string) => Pick<Client, 'connect' | 'query' | 'end'> = (connectionString) => {
+      const caPath = process.env.POSTGRES_CA_CERT_PATH;
+      return new Client({
+        connectionString,
+        ssl: {
+          rejectUnauthorized: true,
+          ...(caPath ? { ca: readFileSync(caPath, 'utf8') } : {}),
+        },
+      });
+    },
+  ) {}
 
   buildConnectionString(params: {
     host: string;
@@ -35,19 +56,77 @@ export class PostgresProvider implements DatabaseProvider {
     password: string;
     tlsMode: string;
   }): string {
-    const encPass = encodeURIComponent(params.password);
-    return `postgresql://${params.username}:${encPass}@${params.host}:${params.port}/${params.databaseName}?sslmode=${params.tlsMode}`;
+    if (!['require', 'verify-ca', 'verify-full'].includes(params.tlsMode)) {
+      throw new Error('PostgreSQL connections require TLS');
+    }
+    return `postgresql://${encodeURIComponent(params.username)}:${encodeURIComponent(params.password)}@${params.host}:${params.port}/${encodeURIComponent(params.databaseName)}?sslmode=${params.tlsMode}`;
+  }
+
+  async provision(params: {
+    adminConnectionString: string;
+    databaseName: string;
+    roleName: string;
+    password: string;
+  }): Promise<void> {
+    const databaseName = validateSqlIdentifier(params.databaseName);
+    const roleName = validateSqlIdentifier(params.roleName);
+    const client = this.createClient(params.adminConnectionString);
+    const quotedDatabase = `"${databaseName}"`;
+    const quotedRole = `"${roleName}"`;
+    let connected = false;
+    let lockAcquired = false;
+    try {
+      await client.connect();
+      connected = true;
+      await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [databaseName]);
+      lockAcquired = true;
+      // Role DDL cannot take bind parameters, so Postgres itself quotes the name and password
+      // with format(%I, %L). Nothing user-supplied is spliced into SQL text here.
+      const existingRole = await client.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [roleName]);
+      const roleStatement = await client.query(
+        `SELECT format($1::text, $2::text, $3::text) AS sql`,
+        [
+          existingRole.rowCount ? 'ALTER ROLE %I WITH LOGIN PASSWORD %L' : 'CREATE ROLE %I WITH LOGIN PASSWORD %L',
+          roleName,
+          params.password,
+        ],
+      );
+      await client.query(String(roleStatement.rows[0]?.sql));
+      // pg_hba.conf admits application hosts only for members of ib_project_roles.
+      await client.query(`GRANT ib_project_roles TO ${quotedRole}`);
+      const existingDatabase = await client.query(
+        `SELECT 1 FROM pg_database WHERE datname = $1`,
+        [databaseName],
+      );
+      if (existingDatabase.rowCount === 0) {
+        await client.query(`CREATE DATABASE ${quotedDatabase} OWNER ${quotedRole}`);
+      } else {
+        await client.query(`ALTER DATABASE ${quotedDatabase} OWNER TO ${quotedRole}`);
+      }
+      await client.query(`REVOKE CONNECT ON DATABASE ${quotedDatabase} FROM PUBLIC`);
+      await client.query(`GRANT CONNECT ON DATABASE ${quotedDatabase} TO ${quotedRole}`);
+    } finally {
+      try {
+        if (lockAcquired) {
+          await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [databaseName]);
+        }
+      } finally {
+        if (connected) await client.end();
+      }
+    }
   }
 }
 
 export class DatabaseManager {
   private readonly providers = new Map<string, DatabaseProvider>();
+  private readonly provisioningJobs = new Map<string, Promise<void>>();
 
   constructor(
     private readonly db: Database.Database,
     private readonly secrets: SecretsManager,
+    postgresProvider: DatabaseProvider = new PostgresProvider(),
   ) {
-    this.registerProvider(new PostgresProvider());
+    this.registerProvider(postgresProvider);
   }
 
   registerProvider(provider: DatabaseProvider): void {
@@ -60,20 +139,34 @@ export class DatabaseManager {
     engine: 'postgresql' | 'mysql' | 'mariadb' | 'mongodb' | 'redis';
     host: string;
     port: number;
+    adminSecretId: string;
     tlsMode?: string;
   }) {
+    if (!this.secrets.resolveSecretValueById(params.adminSecretId)) {
+      throw new Error('Database provisioner credential was not found');
+    }
     const id = randomUUID();
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO database_servers (id, name, instance_id, engine, host, port, tls_mode, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+        `INSERT INTO database_servers (id, name, instance_id, engine, host, port, tls_mode, admin_secret_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
       )
-      .run(id, params.name, params.instanceId, params.engine, params.host, params.port, params.tlsMode ?? 'require', now);
+      .run(
+        id,
+        params.name,
+        params.instanceId,
+        params.engine,
+        params.host,
+        params.port,
+        params.tlsMode ?? 'require',
+        params.adminSecretId,
+        now,
+      );
     return this.db.prepare(`SELECT * FROM database_servers WHERE id = ?`).get(id);
   }
 
-  provisionManagedDatabase(params: {
+  async provisionManagedDatabase(params: {
     ownerId: string;
     projectId: string;
     environmentName: string;
@@ -81,32 +174,80 @@ export class DatabaseManager {
     logicalName: string;
     baseDatabaseName: string;
     actorId: string;
-  }) {
+  }): Promise<{ database: unknown; created: boolean }> {
     const server = this.db
       .prepare(`SELECT * FROM database_servers WHERE id = ? OR name = ? LIMIT 1`)
       .get(params.serverId, params.serverId) as
-      | { id: string; engine: string; host: string; port: number; tls_mode: string }
+      | {
+          id: string;
+          engine: string;
+          host: string;
+          port: number;
+          tls_mode: string;
+          admin_secret_id: string | null;
+        }
       | undefined;
 
     if (!server) throw new Error('Database server not found');
     const provider = this.providers.get(server.engine);
     if (!provider) throw new Error(`Unsupported database engine: ${server.engine}`);
+    if (!server.admin_secret_id) throw new Error('Database server has no provisioner credential configured');
 
-    const dbName = validateSqlIdentifier(`${params.baseDatabaseName}_${params.environmentName}`);
+    const dbName = validateSqlIdentifier(
+      `ib_${params.baseDatabaseName}_${params.environmentName}`,
+    );
+    const roleSuffix = createHash('sha256').update(dbName).digest('hex').slice(0, 8);
+    const roleName = validateSqlIdentifier(`ib_${dbName.slice(3, 30)}_${roleSuffix}_app`);
+    const adminConnectionString = this.secrets.resolveSecretValueById(server.admin_secret_id);
+    if (!adminConnectionString) throw new Error('Database provisioner credential was not found');
 
-    // Idempotent check
     const existing = this.db
       .prepare(
         `SELECT * FROM managed_databases
          WHERE project_id = ? AND environment_name = ? AND logical_name = ? LIMIT 1`,
       )
-      .get(params.projectId, params.environmentName, params.logicalName);
+      .get(params.projectId, params.environmentName, params.logicalName) as
+      | { id: string; status: string; database_name: string }
+      | undefined;
     if (existing) {
-      return { database: existing, created: false };
+      if (existing.status === 'provisioned') {
+        return { database: existing, created: false };
+      }
+      const currentJob = this.provisioningJobs.get(existing.id);
+      if (currentJob) {
+        await currentJob;
+        return {
+          database: this.db.prepare(`SELECT * FROM managed_databases WHERE id = ?`).get(existing.id),
+          created: false,
+        };
+      }
+      const runtimeRole = this.db
+        .prepare(`SELECT role_name, secret_id FROM database_roles WHERE database_id = ? AND role_type = 'runtime'`)
+        .get(existing.id) as { role_name: string; secret_id: string | null } | undefined;
+      if (!runtimeRole?.secret_id) throw new Error('Provisioning record has no runtime credential');
+      const connectionString = this.secrets.resolveSecretValueById(runtimeRole.secret_id);
+      if (!connectionString) throw new Error('Runtime database credential was not found');
+      const password = new URL(connectionString).password;
+      const retryJob = provider.provision({
+        adminConnectionString,
+        databaseName: existing.database_name,
+        roleName: runtimeRole.role_name,
+        password: decodeURIComponent(password),
+      });
+      this.provisioningJobs.set(existing.id, retryJob);
+      try {
+        await retryJob;
+      } finally {
+        this.provisioningJobs.delete(existing.id);
+      }
+      this.db.prepare(`UPDATE managed_databases SET status = 'provisioned' WHERE id = ?`).run(existing.id);
+      return {
+        database: this.db.prepare(`SELECT * FROM managed_databases WHERE id = ?`).get(existing.id),
+        created: false,
+      };
     }
 
     const dbId = randomUUID();
-    const roleName = validateSqlIdentifier(`ib_${dbName}_app`);
     const password = randomBytes(24).toString('base64url');
     const connStr = provider.buildConnectionString({
       host: server.host,
@@ -121,7 +262,7 @@ export class DatabaseManager {
       ownerId: params.ownerId,
       projectId: params.projectId,
       environmentName: params.environmentName,
-      name: `db:${params.logicalName}:url`,
+      name: `db:${params.logicalName}:url:${dbId}`,
       category: 'database_connection_string',
       value: connStr,
       actorId: params.actorId,
@@ -132,7 +273,7 @@ export class DatabaseManager {
       this.db
         .prepare(
           `INSERT INTO managed_databases (id, project_id, environment_name, server_id, logical_name, database_name, mode, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'managed', 'provisioned', ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, 'managed', 'provisioning', ?)`,
         )
         .run(dbId, params.projectId, params.environmentName, server.id, params.logicalName, dbName, now);
 
@@ -143,6 +284,23 @@ export class DatabaseManager {
         )
         .run(randomUUID(), dbId, roleName, secret.id, now);
     }).immediate();
+
+    const provisionJob = provider.provision({
+      adminConnectionString,
+      databaseName: dbName,
+      roleName,
+      password,
+    });
+    this.provisioningJobs.set(dbId, provisionJob);
+    try {
+      await provisionJob;
+      this.db.prepare(`UPDATE managed_databases SET status = 'provisioned' WHERE id = ?`).run(dbId);
+    } catch (error) {
+      this.db.prepare(`UPDATE managed_databases SET status = 'failed' WHERE id = ?`).run(dbId);
+      throw error;
+    } finally {
+      this.provisioningJobs.delete(dbId);
+    }
 
     return {
       database: this.db.prepare(`SELECT * FROM managed_databases WHERE id = ?`).get(dbId),

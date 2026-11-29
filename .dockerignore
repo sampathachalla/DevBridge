@@ -1,0 +1,15 @@
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+coverage/
+.git/
+.env*
+!.env.example
+*.log*
+*.sqlite*
+*.db
+data/
+infrastructure/phase3/wireguard/peers
+.DS_Store

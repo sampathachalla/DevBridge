@@ -1,0 +1,63 @@
+services:
+  infrabridge-postgres:
+    # Multi-arch index digest (covers linux/arm64 for the OCI host). The tag is kept for readability.
+    image: postgres:16.6-alpine3.20@sha256:1e59919c179e296eaf3cc701f4d50bab5c393d7ed9746c188c9d519489c998dc
+    container_name: infrabridge-postgres
+    restart: unless-stopped
+    ports:
+      - "10.99.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: infrabridge_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    secrets:
+      - postgres_admin_password
+      - provisioner_password
+      - ib_ops_controller_password
+    volumes:
+      - infrabridge_postgres_data:/var/lib/postgresql/data
+      - ./postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      # Runs once, on the first start with an empty data volume: roles and the ib_ops job queue.
+      - ./init:/docker-entrypoint-initdb.d:ro
+      # TLS key and secrets must be readable by the image's postgres user (uid/gid 70 on Alpine):
+      # owner root, group 70, mode 0640. scripts/phase3/setup-postgres-host.sh creates them so.
+      - /etc/infrabridge/postgres/tls/server.crt:/run/postgresql-tls/server.crt:ro
+      - /etc/infrabridge/postgres/tls/server.key:/run/postgresql-tls/server.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infrabridge_admin -d postgres -h 127.0.0.1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+secrets:
+  postgres_admin_password:
+    file: /etc/infrabridge/postgres/secrets/admin_password
+  provisioner_password:
+    file: /etc/infrabridge/postgres/secrets/provisioner_password
+  ib_ops_controller_password:
+    file: /etc/infrabridge/postgres/secrets/ib_ops_controller_password
+
+volumes:
+  infrabridge_postgres_data:
+    name: infrabridge_postgres_data

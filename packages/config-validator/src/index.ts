@@ -41,6 +41,7 @@ export interface NormalizedProjectConfig {
     id?: string;
     name: string;
   };
+  hostnameMode?: HostnameMode;
   services: NormalizedService[];
   deployment?: Record<string, unknown>;
   databases?: Array<Record<string, unknown>>;
@@ -78,9 +79,12 @@ export function parseAndValidateConfig(yamlContent: string): NormalizedProjectCo
     throw new ConfigValidationError('Configuration schema validation failed', errors);
   }
 
+  validateDeploymentSemantics(parsed);
+
   const doc = parsed as {
     version: 1;
     project: { id?: string; name: string };
+    hostnameMode?: HostnameMode;
     tunnel?: NormalizedService['tunnel'];
     development?: NormalizedService['development'];
     services?: NormalizedService[];
@@ -121,9 +125,102 @@ export function parseAndValidateConfig(yamlContent: string): NormalizedProjectCo
   return {
     version: 1,
     project: doc.project,
+    ...(doc.hostnameMode ? { hostnameMode: doc.hostnameMode } : {}),
     services,
     ...(doc.deployment ? { deployment: doc.deployment } : {}),
     ...(doc.databases ? { databases: doc.databases } : {}),
     ...(doc.secrets ? { secrets: doc.secrets } : {}),
   };
+}
+
+function validateDeploymentSemantics(parsed: unknown): void {
+  if (!parsed || typeof parsed !== 'object') return;
+  const root = parsed as {
+    project?: { name?: string };
+    databases?: Array<{ mode?: string }>;
+    deployment?: {
+      database?: { mode?: string };
+      services?: unknown;
+    };
+  };
+  const deployment = root.deployment;
+  if (!deployment) return;
+
+  const errors: string[] = [];
+  const services = deployment.services;
+  if (services && typeof services === 'object' && !Array.isArray(services)) {
+    const entries = Object.entries(services as Record<string, unknown>);
+    const names = new Set(entries.map(([name]) => name));
+    // Host ports come from deployments/port-registry.yaml (checked across all projects by
+    // scripts/phase3/check-port-registry.mjs); within one file they must at least be distinct.
+    const hostPorts = new Map<number, string>();
+    for (const [serviceName, rawService] of entries) {
+      const hostPort = (rawService as { hostPort?: unknown } | null)?.hostPort;
+      if (hostPort === undefined) continue;
+      if (typeof hostPort !== 'number' || !Number.isInteger(hostPort) || hostPort < 1024 || hostPort > 65535) {
+        errors.push(`Service "${serviceName}": hostPort must be an integer from 1024 to 65535`);
+      } else if (hostPorts.has(hostPort)) {
+        errors.push(`Service "${serviceName}": hostPort ${hostPort} is already used by "${hostPorts.get(hostPort)}"`);
+      } else {
+        hostPorts.set(hostPort, serviceName);
+      }
+    }
+    for (const [serviceName, rawService] of entries) {
+      if (!rawService || typeof rawService !== 'object' || Array.isArray(rawService)) continue;
+      const service = rawService as {
+        env?: Record<string, unknown>;
+        secrets?: unknown[];
+        route?: { type?: string };
+      };
+
+      for (const secret of service.secrets ?? []) {
+        if (typeof secret !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(secret)) {
+          errors.push(`Service "${serviceName}": secrets must contain secret names only`);
+        }
+      }
+
+      for (const [key, rawValue] of Object.entries(service.env ?? {})) {
+        if (typeof rawValue !== 'string' || !/(localhost|127\.0\.0\.1)/i.test(rawValue)) continue;
+        const siblingReferences = [...rawValue.matchAll(/\$\{service:([A-Za-z0-9_-]+)(?:\.|\})/g)]
+          .map((match) => match[1])
+          .filter((name): name is string => Boolean(name));
+        const referencesSibling = siblingReferences.some(
+          (name) => name !== serviceName && names.has(name),
+        );
+        if (service.route?.type !== 'private' || !referencesSibling) {
+          errors.push(`Service "${serviceName}": env.${key} must not use localhost or 127.0.0.1`);
+        }
+      }
+
+      if (service.route?.type === 'public') {
+        const serviceWithHealth = rawService as { healthCheck?: unknown };
+        if (!serviceWithHealth.healthCheck) {
+          errors.push(`Service "${serviceName}": public routes require healthCheck`);
+        }
+      }
+    }
+  }
+
+  const restrictedProjects = new Set([
+    'employee-hub',
+    'preppros',
+    'proscard',
+    'visitor-kiosk',
+    'prodetection',
+  ]);
+  const projectName = (root.project?.name ?? '').toLowerCase();
+  if (
+    (deployment.database?.mode === 'managed' ||
+      root.databases?.some((database) => database.mode === 'managed')) &&
+    restrictedProjects.has(projectName)
+  ) {
+    errors.push(`Project "${projectName}" cannot use database.mode: managed during Phase 3`);
+  }
+
+  if (errors.length > 0) {
+    throw new ConfigValidationError(
+      `Deployment configuration validation failed: ${errors.join('; ')}`,
+      errors,
+    );
+  }
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -10,21 +11,26 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/sampathachalla/DevBridge/agents/instance-agent/internal/collector"
+	"github.com/sampathachalla/DevBridge/agents/instance-agent/internal/deployment"
 )
 
 type AgentConfig struct {
-	ControllerURL string `json:"controllerUrl"`
-	InstanceID    string `json:"instanceId"`
-	AgentID       string `json:"agentId"`
-	AgentToken    string `json:"agentToken"`
+	ControllerURL             string   `json:"controllerUrl"`
+	InstanceID                string   `json:"instanceId"`
+	AgentID                   string   `json:"agentId"`
+	AgentToken                string   `json:"agentToken"`
+	DeploymentEnabled         bool     `json:"deploymentEnabled,omitempty"`
+	AllowedDeploymentProjects []string `json:"allowedDeploymentProjects,omitempty"`
 }
 
 type Envelope struct {
@@ -36,6 +42,12 @@ type Envelope struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "deploy-helper" {
+		if err := deployment.RunHelper(os.Stdin, os.Stdout, "/var/lib/infrabridge/deployments"); err != nil {
+			log.Fatalf("Deployment helper failed: %v", err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "enroll" {
 		runEnroll(os.Args[2:])
 		return
@@ -183,7 +195,10 @@ func runSession(cfg AgentConfig, cpuTracker *collector.CPUTracker, stopCh <-chan
 	defer conn.Close()
 	log.Printf("Connected to %s as instance %s", wsURL, cfg.InstanceID)
 
+	var writeMu sync.Mutex
 	send := func(env Envelope) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		return conn.WriteJSON(env)
 	}
 
@@ -204,7 +219,7 @@ func runSession(cfg AgentConfig, cpuTracker *collector.CPUTracker, stopCh <-chan
 				return
 			}
 			if msg.Type == "operation_request" {
-				go handleOperation(msg, cpuTracker, send)
+				go handleOperation(cfg, msg, cpuTracker, send)
 			}
 		}
 	}()
@@ -273,7 +288,7 @@ func sendInventory(send func(Envelope) error) error {
 	})
 }
 
-func handleOperation(msg Envelope, cpu *collector.CPUTracker, send func(Envelope) error) {
+func handleOperation(cfg AgentConfig, msg Envelope, cpu *collector.CPUTracker, send func(Envelope) error) {
 	opType, _ := msg.Payload["operationType"].(string)
 	params, _ := msg.Payload["params"].(map[string]interface{})
 	res := map[string]interface{}{"ok": true}
@@ -307,6 +322,53 @@ func handleOperation(msg Envelope, cpu *collector.CPUTracker, send func(Envelope
 		} else {
 			res = map[string]interface{}{"ok": true, "logs": logs}
 		}
+	case "deploy_compose", "deployment_status", "deployment_logs", "rollback_deployment":
+		if !cfg.DeploymentEnabled {
+			res = map[string]interface{}{"ok": false, "error": "deployment operations are disabled on this instance"}
+			break
+		}
+		projectID, _ := params["projectId"].(string)
+		if !stringAllowed(projectID, cfg.AllowedDeploymentProjects) {
+			res = map[string]interface{}{"ok": false, "error": "project is not authorized for deployment on this instance"}
+			break
+		}
+		requestBytes, err := json.Marshal(map[string]interface{}{
+			"action":      opType,
+			"operationId": msg.CorrelationID,
+			"params":      params,
+		})
+		if err != nil {
+			res = map[string]interface{}{"ok": false, "error": "invalid deployment request"}
+			break
+		}
+		timeout := 30 * time.Second
+		if opType == "deploy_compose" || opType == "rollback_deployment" {
+			// The helper's own budget: 15-minute pull, up to 10 minutes of health wait plus the
+			// HTTP check, then restoring the previous release. Instance-manager waits 46 minutes.
+			timeout = 45 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sudo", "-n", "/usr/local/bin/infrabridge-agent", "deploy-helper")
+		cmd.Stdin = bytes.NewReader(requestBytes)
+		output := &limitedOutput{max: 1024 * 1024}
+		cmd.Stdout = output
+		cmd.Stderr = io.Discard
+		runErr := cmd.Run()
+		if ctx.Err() == context.DeadlineExceeded {
+			res = map[string]interface{}{"ok": false, "code": "TIMEOUT", "message": "deployment helper operation timed out"}
+			break
+		}
+		if output.overflow || json.Unmarshal(output.Bytes(), &res) != nil {
+			res = map[string]interface{}{"ok": false, "code": "DOCKER_ERROR", "message": "invalid or oversized deployment helper response"}
+			break
+		}
+		if runErr != nil {
+			if ok, _ := res["ok"].(bool); !ok {
+				break
+			}
+			res = map[string]interface{}{"ok": false, "code": "DOCKER_ERROR", "message": "deployment helper could not be executed"}
+		}
 	default:
 		res = map[string]interface{}{"ok": false, "error": "unsupported operation"}
 	}
@@ -318,6 +380,44 @@ func handleOperation(msg Envelope, cpu *collector.CPUTracker, send func(Envelope
 		Timestamp:       time.Now().UTC().Format(time.RFC3339),
 		Payload:         res,
 	})
+}
+
+type limitedOutput struct {
+	mu       sync.Mutex
+	buffer   bytes.Buffer
+	max      int
+	overflow bool
+}
+
+func (w *limitedOutput) Write(value []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	remaining := w.max - w.buffer.Len()
+	if remaining <= 0 {
+		w.overflow = true
+		return len(value), nil
+	}
+	if len(value) > remaining {
+		w.overflow = true
+		_, _ = w.buffer.Write(value[:remaining])
+		return len(value), nil
+	}
+	return w.buffer.Write(value)
+}
+
+func (w *limitedOutput) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.buffer.Bytes()...)
+}
+
+func stringAllowed(value string, allowed []string) bool {
+	for _, candidate := range allowed {
+		if value == candidate {
+			return true
+		}
+	}
+	return false
 }
 
 func loadAgentConfig(path string) (AgentConfig, error) {

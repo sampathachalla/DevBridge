@@ -132,4 +132,63 @@ export class SecretsManager {
     if (!row) return null;
     return this.decrypt(row.ciphertext, row.iv, row.auth_tag);
   }
+
+  resolveSecretValueById(id: string): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT sv.ciphertext, sv.iv, sv.auth_tag
+         FROM secrets s
+         JOIN secret_versions sv ON sv.secret_id = s.id AND sv.version = s.current_version
+         WHERE s.id = ?`,
+      )
+      .get(id) as { ciphertext: string; iv: string; auth_tag: string } | undefined;
+    return row ? this.decrypt(row.ciphertext, row.iv, row.auth_tag) : null;
+  }
+
+  resolveForDeployment(
+    projectId: string,
+    environmentName: string,
+    references: Array<{ id: string; version: number }> = [],
+  ): Record<string, string> {
+    const resolved: Record<string, string> = {};
+    for (const reference of references) {
+      const row = this.db
+        .prepare(
+          `SELECT s.name, sv.ciphertext, sv.iv, sv.auth_tag
+           FROM secrets s
+           JOIN secret_versions sv ON sv.secret_id = s.id AND sv.version = ?
+           WHERE s.id = ? AND s.project_id = ?
+             AND (s.environment_name = ? OR s.environment_name IS NULL)`,
+        )
+        .get(reference.version, reference.id, projectId, environmentName) as
+        | { name: string; ciphertext: string; iv: string; auth_tag: string }
+        | undefined;
+      if (!row) {
+        throw new Error(`Deployment secret reference ${reference.id}@${reference.version} was not found`);
+      }
+      if (Object.hasOwn(resolved, row.name)) {
+        throw new Error(`Deployment contains multiple references for secret "${row.name}"`);
+      }
+      resolved[row.name] = this.decrypt(row.ciphertext, row.iv, row.auth_tag);
+    }
+    return resolved;
+  }
+
+  redact(text: string): string {
+    let redacted = text;
+    const rows = this.db
+      .prepare(
+        `SELECT sv.ciphertext, sv.iv, sv.auth_tag
+         FROM secrets s
+         JOIN secret_versions sv ON sv.secret_id = s.id AND sv.version = s.current_version`,
+      )
+      .all() as Array<{ ciphertext: string; iv: string; auth_tag: string }>;
+    for (const row of rows) {
+      const value = this.decrypt(row.ciphertext, row.iv, row.auth_tag);
+      if (value) redacted = redacted.split(value).join('[REDACTED]');
+    }
+    return redacted
+      .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+      .replace(/((?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*)[^\s,;]+/gi, '$1[REDACTED]');
+  }
 }

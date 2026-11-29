@@ -6,19 +6,13 @@
   "additionalProperties": false,
   "required": ["version", "project"],
   "properties": {
-    "version": {
-      "type": "integer",
-      "const": 1
-    },
+    "version": {"type": "integer", "const": 1},
     "project": {
       "type": "object",
       "additionalProperties": false,
       "required": ["name"],
       "properties": {
-        "id": {
-          "type": "string",
-          "format": "uuid"
-        },
+        "id": {"type": "string", "format": "uuid"},
         "name": {
           "type": "string",
           "minLength": 1,
@@ -27,12 +21,9 @@
         }
       }
     },
-    "tunnel": {
-      "$ref": "#/$defs/tunnelConfig"
-    },
-    "development": {
-      "$ref": "#/$defs/developmentConfig"
-    },
+    "hostnameMode": {"type": "string", "enum": ["persistent", "dynamic", "custom"], "default": "persistent"},
+    "tunnel": {"$ref": "#/$defs/tunnelConfig"},
+    "development": {"$ref": "#/$defs/developmentConfig"},
     "services": {
       "type": "array",
       "minItems": 1,
@@ -47,12 +38,8 @@
             "maxLength": 48,
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
           },
-          "tunnel": {
-            "$ref": "#/$defs/tunnelConfig"
-          },
-          "development": {
-            "$ref": "#/$defs/developmentConfig"
-          }
+          "tunnel": {"$ref": "#/$defs/tunnelConfig"},
+          "development": {"$ref": "#/$defs/developmentConfig"}
         }
       }
     },
@@ -60,36 +47,64 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": true },
-        "strategy": { "type": "string", "enum": ["recreate", "blue-green"], "default": "recreate" },
-        "composeFile": { "type": "string", "minLength": 1 },
-        "image": { "type": "string", "minLength": 1 },
-        "environments": {
+        "enabled": {"type": "boolean", "default": true},
+        "strategy": {"type": "string", "enum": ["recreate", "blue-green"], "default": "recreate"},
+        "composeFile": {"type": "string", "minLength": 1},
+        "image": {"type": "string", "minLength": 1},
+        "target": {
           "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["target"],
-            "properties": {
-              "target": { "type": "string", "minLength": 1 },
-              "branch": { "type": "string" },
-              "approvalRequired": { "type": "boolean", "default": false }
-            }
+          "additionalProperties": false,
+          "required": ["instance", "arch"],
+          "properties": {
+            "instance": {"type": "string", "minLength": 1},
+            "arch": {"type": "string", "enum": ["amd64", "arm64"]}
           }
         },
-        "services": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["name", "containerPort"],
-            "properties": {
-              "name": { "type": "string", "minLength": 1 },
-              "composeService": { "type": "string" },
-              "public": { "type": "boolean", "default": false },
-              "containerPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        "environments": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target"],
+                "properties": {
+                  "target": {"type": "string", "minLength": 1},
+                  "branch": {"type": "string"},
+                  "approvalRequired": {"type": "boolean", "default": false}
+                }
+              }
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[a-z0-9-]{1,63}$"}
             }
-          }
+          ]
+        },
+        "services": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "containerPort"],
+                "properties": {
+                  "name": {"type": "string", "minLength": 1},
+                  "composeService": {"type": "string"},
+                  "public": {"type": "boolean", "default": false},
+                  "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535}
+                }
+              }
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {"$ref": "#/$defs/deploymentService"}
+            }
+          ]
         },
         "healthChecks": {
           "type": "array",
@@ -98,9 +113,9 @@
             "additionalProperties": false,
             "required": ["service", "path"],
             "properties": {
-              "service": { "type": "string", "minLength": 1 },
-              "path": { "type": "string", "minLength": 1 },
-              "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 }
+              "service": {"type": "string", "minLength": 1},
+              "path": {"type": "string", "minLength": 1},
+              "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600, "default": 60}
             }
           }
         },
@@ -108,8 +123,30 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean", "default": true },
-            "retainReleases": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 }
+            "enabled": {"type": "boolean", "default": true},
+            "retainReleases": {"type": "integer", "minimum": 1, "maximum": 20, "default": 3}
+          }
+        },
+        "database": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {"type": "string", "enum": ["none", "managed", "existing", "external"]},
+            "secretRef": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+          }
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "kind", "apiUrlEnv"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "kind": {"type": "string", "enum": ["expo"]},
+              "apiUrlEnv": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+            }
           }
         }
       }
@@ -121,12 +158,12 @@
         "additionalProperties": false,
         "required": ["name", "engine", "mode"],
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "engine": { "type": "string", "enum": ["postgresql", "mysql", "mariadb", "mongodb", "redis"] },
-          "mode": { "type": "string", "enum": ["managed", "existing", "external"] },
-          "server": { "type": "string" },
-          "databaseName": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$" },
-          "environmentIsolation": { "type": "boolean", "default": true }
+          "name": {"type": "string", "minLength": 1},
+          "engine": {"type": "string", "enum": ["postgresql", "mysql", "mariadb", "mongodb", "redis"]},
+          "mode": {"type": "string", "enum": ["managed", "existing", "external", "none"]},
+          "server": {"type": "string"},
+          "databaseName": {"type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"},
+          "environmentIsolation": {"type": "boolean", "default": true}
         }
       }
     },
@@ -137,63 +174,126 @@
         "additionalProperties": false,
         "required": ["source", "reference"],
         "properties": {
-          "source": { "type": "string", "enum": ["database", "managed"] },
-          "reference": { "type": "string", "minLength": 1 }
+          "source": {"type": "string", "enum": ["database", "managed"]},
+          "reference": {"type": "string", "minLength": 1}
         }
       }
     }
   },
-  "anyOf": [
-    { "required": ["tunnel"] },
-    { "required": ["services"] },
-    { "required": ["deployment"] }
-  ],
+  "anyOf": [{"required": ["tunnel"]}, {"required": ["services"]}, {"required": ["deployment"]}],
   "$defs": {
+    "deploymentService": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "port", "route"],
+      "properties": {
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repo", "path"],
+          "properties": {
+            "repo": {"type": "string", "minLength": 1},
+            "path": {"type": "string", "minLength": 1},
+            "dockerfile": {"type": "string", "minLength": 1},
+            "target": {"type": "string", "minLength": 1, "description": "Dockerfile build stage"}
+          }
+        },
+        "image": {"type": "string", "pattern": "^.+@sha256:[a-f0-9]{64}$"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "hostPort": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Host port from deployments/port-registry.yaml; published on 127.0.0.1 only. Unique across all projects."
+        },
+        "route": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": {"type": "string", "enum": ["public", "private"]},
+            "path": {"type": "string", "minLength": 1}
+          },
+          "description": "A public route needs a path; a private route is reachable only by sibling services.",
+          "if": {"properties": {"type": {"const": "public"}}},
+          "then": {"required": ["type", "path"]}
+        },
+        "healthCheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "timeoutSec"],
+          "properties": {
+            "service": {"type": "string"},
+            "path": {"type": "string", "minLength": 1},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "timeoutSec": {"type": "integer", "minimum": 1, "maximum": 600}
+          }
+        },
+        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "secrets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+        },
+        "migrate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"type": "string"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "target"],
+                "properties": {
+                  "name": {"type": "string", "minLength": 1},
+                  "target": {"type": "string", "minLength": 1}
+                }
+              }
+            ]
+          }
+        },
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "args": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        }
+      }
+    },
     "tunnelConfig": {
       "type": "object",
       "additionalProperties": false,
       "required": ["localPort"],
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true
-        },
-        "hostnameMode": {
-          "type": "string",
-          "enum": ["persistent", "dynamic", "custom"],
-          "default": "persistent"
-        },
+        "enabled": {"type": "boolean", "default": true},
+        "hostnameMode": {"type": "string", "enum": ["persistent", "dynamic", "custom"], "default": "persistent"},
         "hostname": {
           "type": "string",
           "minLength": 3,
           "maxLength": 253,
           "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$"
         },
-        "localHost": {
-          "type": "string",
-          "minLength": 1,
-          "default": "127.0.0.1"
-        },
-        "localPort": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535
-        },
-        "protocol": {
-          "type": "string",
-          "enum": ["http"],
-          "default": "http"
-        }
+        "localHost": {"type": "string", "minLength": 1, "default": "127.0.0.1"},
+        "localPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "protocol": {"type": "string", "enum": ["http"], "default": "http"}
       },
       "allOf": [
         {
-          "if": {
-            "properties": { "hostnameMode": { "const": "custom" } },
-            "required": ["hostnameMode"]
-          },
-          "then": {
-            "required": ["hostname"]
-          }
+          "if": {"properties": {"hostnameMode": {"const": "custom"}}, "required": ["hostnameMode"]},
+          "then": {"required": ["hostname"]}
         }
       ]
     },
@@ -202,18 +302,9 @@
       "additionalProperties": false,
       "required": ["command"],
       "properties": {
-        "command": {
-          "type": "string",
-          "minLength": 1
-        },
-        "workingDirectory": {
-          "type": "string",
-          "minLength": 1
-        },
-        "readyPath": {
-          "type": "string",
-          "default": "/"
-        }
+        "command": {"type": "string", "minLength": 1},
+        "workingDirectory": {"type": "string", "minLength": 1},
+        "readyPath": {"type": "string", "default": "/"}
       }
     }
   }

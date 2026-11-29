@@ -12,11 +12,13 @@
     "@fastify/rate-limit": "10.1.1",
     "@infrabridge/config-validator": "*",
     "better-sqlite3": "11.7.0",
-    "fastify": "5.2.0"
+    "fastify": "5.2.0",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "7.6.12",
     "@types/node": "22.10.2",
+    "@types/pg": "8.23.1",
     "typescript": "5.7.2"
   }
 }

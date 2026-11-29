@@ -1,0 +1,282 @@
+[
+  {
+    "name": "safe-image",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+  },
+  {
+    "name": "allowed-net-bind-service",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    cap_add: [NET_BIND_SERVICE]\n"
+  },
+  {
+    "name": "allowed-data-bind-mount",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [./data:/app/data]\n"
+  },
+  {
+    "name": "privileged",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    privileged: true\n"
+  },
+  {
+    "name": "host-network",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    network_mode: host\n"
+  },
+  {
+    "name": "host-pid",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    pid: host\n"
+  },
+  {
+    "name": "host-ipc",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ipc: host\n"
+  },
+  {
+    "name": "forbidden-capability",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    cap_add: [SYS_ADMIN]\n"
+  },
+  {
+    "name": "devices",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    devices: [/dev/sda:/dev/sda]\n"
+  },
+  {
+    "name": "docker-socket",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n"
+  },
+  {
+    "name": "bind-outside-data",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [/etc:/host-etc]\n"
+  },
+  {
+    "name": "undigested-image",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web:latest\n"
+  },
+  {
+    "name": "build",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    build: .\n"
+  },
+  {
+    "name": "allowed-named-volume",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [uploads:/app/uploads]\nvolumes:\n  uploads: {}\n"
+  },
+  {
+    "name": "allowed-local-volume-driver",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [uploads:/app/uploads]\nvolumes:\n  uploads:\n    driver: local\n"
+  },
+  {
+    "name": "allowed-bridge-network",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: [backend]\nnetworks:\n  backend:\n    driver: bridge\n    internal: true\n"
+  },
+  {
+    "name": "allowed-loopback-port",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports: ['127.0.0.1:8500:8000']\n"
+  },
+  {
+    "name": "allowed-loopback-port-long",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports:\n      - target: 8000\n        published: 8501\n        host_ip: 127.0.0.1\n"
+  },
+  {
+    "name": "include",
+    "valid": false,
+    "compose": "include: [other.yaml]\nservices:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+  },
+  {
+    "name": "top-level-configs",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nconfigs:\n  shadow:\n    file: /etc/shadow\n"
+  },
+  {
+    "name": "top-level-secrets",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsecrets:\n  shadow:\n    file: /etc/shadow\n"
+  },
+  {
+    "name": "volume-driver-opts-bind",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [root:/host]\nvolumes:\n  root:\n    driver_opts: {type: none, o: bind, device: /}\n"
+  },
+  {
+    "name": "volume-external",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [other:/data]\nvolumes:\n  other:\n    external: true\n"
+  },
+  {
+    "name": "volume-explicit-name",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [other:/data]\nvolumes:\n  other:\n    name: ib-otherproject-production-data\n"
+  },
+  {
+    "name": "volume-foreign-driver",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [v:/data]\nvolumes:\n  v:\n    driver: some-plugin\n"
+  },
+  {
+    "name": "network-external-host",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: [hostnet]\nnetworks:\n  hostnet:\n    external: true\n    name: host\n"
+  },
+  {
+    "name": "network-external-other-project",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: [theirs]\nnetworks:\n  theirs:\n    external: true\n"
+  },
+  {
+    "name": "network-explicit-name",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: [n]\nnetworks:\n  n:\n    name: ib-otherproject-production_default\n"
+  },
+  {
+    "name": "network-ipam",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: [n]\nnetworks:\n  n:\n    ipam:\n      config: [{subnet: 10.99.0.0/24}]\n"
+  },
+  {
+    "name": "network-macvlan",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: [n]\nnetworks:\n  n:\n    driver: macvlan\n"
+  },
+  {
+    "name": "privileged-string",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    privileged: 'true'\n"
+  },
+  {
+    "name": "network-mode-container",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    network_mode: 'container:proscard-api'\n"
+  },
+  {
+    "name": "network-mode-service",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    network_mode: 'service:db'\n"
+  },
+  {
+    "name": "pid-container",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    pid: 'container:proscard-api'\n"
+  },
+  {
+    "name": "userns-host",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    userns_mode: host\n"
+  },
+  {
+    "name": "uts-host",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    uts: host\n"
+  },
+  {
+    "name": "cgroup-host",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    cgroup: host\n"
+  },
+  {
+    "name": "security-opt-unconfined",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    security_opt: ['seccomp:unconfined']\n"
+  },
+  {
+    "name": "sysctls",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    sysctls: {net.ipv4.ip_forward: 1}\n"
+  },
+  {
+    "name": "volumes-from",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes_from: ['proscard-postgres']\n"
+  },
+  {
+    "name": "env-file-host-path",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    env_file: [/etc/shadow]\n"
+  },
+  {
+    "name": "extends",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    extends: {file: /etc/other.yaml, service: x}\n"
+  },
+  {
+    "name": "device-cgroup-rules",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    device_cgroup_rules: ['b 8:* rwm']\n"
+  },
+  {
+    "name": "cgroup-parent",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    cgroup_parent: system.slice\n"
+  },
+  {
+    "name": "runtime",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    runtime: runc-insecure\n"
+  },
+  {
+    "name": "bind-data-subpath",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [./data/uploads:/app/uploads]\n"
+  },
+  {
+    "name": "bind-parent-escape",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: [./data/../..:/host]\n"
+  },
+  {
+    "name": "bind-home",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes: ['~/.ssh:/keys']\n"
+  },
+  {
+    "name": "bind-long-form-outside",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - type: bind\n        source: /etc\n        target: /host-etc\n"
+  },
+  {
+    "name": "bind-propagation",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - type: bind\n        source: ./data\n        target: /data\n        bind: {propagation: rshared}\n"
+  },
+  {
+    "name": "port-all-interfaces",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports: ['8500:8000']\n"
+  },
+  {
+    "name": "port-public-ip",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports: ['0.0.0.0:8500:8000']\n"
+  },
+  {
+    "name": "port-reserved",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports: ['127.0.0.1:5432:5432']\n"
+  },
+  {
+    "name": "port-privileged-range",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports: ['127.0.0.1:80:8080']\n"
+  },
+  {
+    "name": "port-range",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports: ['127.0.0.1:8500-8510:8000-8010']\n"
+  },
+  {
+    "name": "port-long-no-host-ip",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports:\n      - target: 8000\n        published: 8501\n"
+  }
+]

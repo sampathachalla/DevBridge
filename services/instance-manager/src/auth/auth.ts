@@ -107,6 +107,7 @@ export function createApiAuth(db: Database.Database, adminApiToken: string) {
           'logs:read',
           'events:read',
           'operations:execute',
+          'instances:operate',
           'agents:manage',
           'audit:read',
         ]),

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
 import type { ApiScope, InstanceEventEnvelope, OperationType } from '@infrabridge/instance-contracts';
 import type { InstanceManagerConfig } from '../config/env.js';
@@ -13,11 +13,19 @@ import {
 import type { EventBus } from '../events/event-bus.js';
 import type { AgentHub } from '../ws/agent-hub.js';
 
+const DEPLOYMENT_OPS = new Set<OperationType>([
+  'deploy_compose',
+  'deployment_status',
+  'deployment_logs',
+  'rollback_deployment',
+]);
+
 const ALLOWLISTED_OPS = new Set<OperationType>([
   'refresh_inventory',
   'refresh_metrics',
   'get_container_logs',
   'get_service_logs',
+  ...DEPLOYMENT_OPS,
 ]);
 
 export async function registerRoutes(
@@ -31,7 +39,28 @@ export async function registerRoutes(
   },
 ): Promise<void> {
   const { db, config, events, hub, audit } = deps;
-  const { requireScope } = createApiAuth(db, config.adminApiToken);
+  const { authenticate, requireScope } = createApiAuth(db, config.adminApiToken);
+
+  const requireOperationAccess = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> => {
+    await authenticate(request, reply);
+    if (reply.sent) return;
+    const body = request.body as { operationType?: OperationType } | undefined;
+    const requiredScope = body?.operationType && DEPLOYMENT_OPS.has(body.operationType)
+      ? 'instances:operate'
+      : 'operations:execute';
+    const auth = request.apiAuth!;
+    if (!auth.isAdmin && !auth.scopes.has(requiredScope)) {
+      reply.code(403).send({ error: 'FORBIDDEN', message: `Missing required scope: ${requiredScope}` });
+      return;
+    }
+    const { id } = request.params as { id?: string };
+    if (id && auth.allowedInstanceIds && !auth.allowedInstanceIds.has(id)) {
+      reply.code(403).send({ error: 'FORBIDDEN', message: 'Instance access denied' });
+    }
+  };
 
   // --- Health & OpenAPI ---
   app.get('/api/v1/instance-management/health', async () => ({
@@ -723,7 +752,7 @@ export async function registerRoutes(
 
   // --- Allowlisted Operations ---
   app.post('/api/v1/instances/:id/operations', {
-    preHandler: requireScope('operations:execute'),
+    preHandler: requireOperationAccess,
   }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as {
@@ -731,16 +760,26 @@ export async function registerRoutes(
       targetResource?: string;
       params?: Record<string, unknown>;
       idempotencyKey?: string;
+      correlationId?: string;
     };
 
     if (!body?.operationType || !ALLOWLISTED_OPS.has(body.operationType)) {
       return reply.code(400).send({ error: 'INVALID_OPERATION', message: 'Operation not allowlisted' });
     }
+    if (body.correlationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.correlationId)) {
+      return reply.code(400).send({ error: 'INVALID_CORRELATION_ID', message: 'Correlation ID must be a UUID' });
+    }
 
-    const inst = db.prepare(`SELECT management_policy FROM instances WHERE id = ?`).get(id) as
-      | { management_policy: string }
+    const inst = db.prepare(`SELECT management_policy, deployment_enabled FROM instances WHERE id = ?`).get(id) as
+      | { management_policy: string; deployment_enabled: number }
       | undefined;
     if (!inst) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Instance not found' });
+    if (DEPLOYMENT_OPS.has(body.operationType) && inst.deployment_enabled !== 1) {
+      return reply.code(403).send({
+        error: 'DEPLOYMENT_DISABLED',
+        message: 'Deployment operations are disabled on this instance',
+      });
+    }
     if (inst.management_policy === 'disabled') {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Instance management is disabled' });
     }
@@ -752,7 +791,10 @@ export async function registerRoutes(
       if (existing) return reply.code(200).send({ operation: existing });
     }
 
-    const opId = randomUUID();
+    const opId = body.correlationId ?? randomUUID();
+    if (db.prepare(`SELECT 1 FROM instance_operations WHERE id = ?`).get(opId)) {
+      return reply.code(409).send({ error: 'CORRELATION_ID_CONFLICT', message: 'Correlation ID is already in use' });
+    }
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO instance_operations (
@@ -765,7 +807,7 @@ export async function registerRoutes(
       request.apiAuth!.actorId,
       body.operationType,
       body.targetResource ?? null,
-      JSON.stringify(body.params ?? {}),
+      JSON.stringify(sanitizeOperationParams(body.operationType, body.params ?? {})),
       body.idempotencyKey ?? null,
       now,
     );
@@ -773,12 +815,32 @@ export async function registerRoutes(
     events.publish({ type: 'operation.created', instanceId: id, resourceId: opId });
 
     try {
-      const result = await hub.sendOperation(id, opId, body.operationType, body.params ?? {});
+      // A deploy or rollback may take up to 45 minutes on the agent: a 15-minute image pull, a
+      // health wait of up to 10 minutes, the HTTP health check, and restoring the previous release.
+      // Wait one minute longer than the agent so its own timeout error arrives first.
+      const timeoutMs = body.operationType === 'deploy_compose' || body.operationType === 'rollback_deployment'
+        ? 46 * 60_000
+        : config.operationTimeoutMs;
+      const result = await hub.sendOperation(id, opId, body.operationType, body.params ?? {}, timeoutMs);
       const doneAt = new Date().toISOString();
+      const succeeded = result.ok !== false;
       db.prepare(
-        `UPDATE instance_operations SET status = 'completed', result_json = ?, completed_at = ? WHERE id = ?`,
-      ).run(JSON.stringify(result), doneAt, opId);
-      events.publish({ type: 'operation.completed', instanceId: id, resourceId: opId });
+        `UPDATE instance_operations SET status = ?, result_json = ?, error_message = ?, completed_at = ? WHERE id = ?`,
+      ).run(
+        succeeded ? 'completed' : 'failed',
+        JSON.stringify(sanitizeOperationResult(result)),
+        succeeded ? null : String(result.message ?? result.error ?? 'Agent operation failed'),
+        doneAt,
+        opId,
+      );
+      events.publish({ type: succeeded ? 'operation.completed' : 'operation.failed', instanceId: id, resourceId: opId });
+      if (!succeeded) {
+        return reply.code(502).send({
+          error: String(result.code ?? 'OPERATION_FAILED'),
+          message: String(result.message ?? result.error ?? 'Agent operation failed'),
+          operationId: opId,
+        });
+      }
       audit.record({
         actorId: request.apiAuth!.actorId,
         action: `operation.${body.operationType}`,
@@ -790,11 +852,41 @@ export async function registerRoutes(
     } catch (err) {
       const doneAt = new Date().toISOString();
       const msg = err instanceof Error ? err.message : 'Operation failed';
+      const timedOut = msg.toLowerCase().includes('timed out');
       db.prepare(
         `UPDATE instance_operations SET status = 'failed', error_message = ?, completed_at = ? WHERE id = ?`,
       ).run(msg, doneAt, opId);
+      if (timedOut) {
+        db.prepare(`UPDATE instance_operations SET status = 'timed_out' WHERE id = ?`).run(opId);
+      }
       events.publish({ type: 'operation.failed', instanceId: id, resourceId: opId });
-      return reply.code(502).send({ error: 'OPERATION_FAILED', message: msg, operationId: opId });
+      return reply.code(502).send({
+        error: timedOut ? 'OPERATION_TIMEOUT' : 'OPERATION_FAILED',
+        message: msg,
+        operationId: opId,
+      });
+    }
+
+    function sanitizeOperationParams(
+      operationType: OperationType,
+      params: Record<string, unknown>,
+    ): Record<string, unknown> {
+      if (!DEPLOYMENT_OPS.has(operationType)) return params;
+      const { env, ...safeParams } = params;
+      if (env && typeof env === 'object' && !Array.isArray(env)) {
+        safeParams.envSecretNames = Object.keys(env);
+      }
+      return safeParams;
+    }
+
+    function sanitizeOperationResult(result: Record<string, unknown>): Record<string, unknown> {
+      if (Array.isArray(result.lines)) {
+        return { ...result, lines: result.lines.map((line) => redactLogText(String(line))) };
+      }
+      if (typeof result.message === 'string') {
+        return { ...result, message: redactLogText(result.message) };
+      }
+      return result;
     }
   });
 

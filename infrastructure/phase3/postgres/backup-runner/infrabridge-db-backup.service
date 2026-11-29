@@ -1,0 +1,12 @@
+[Unit]
+Description=InfraBridge database backup and restore runner (research.md R-15)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/infrabridge-db-backup
+Nice=10
+IOSchedulingClass=idle
+# A single pass stops after 2 hours; its job is then marked failed on the next pass.
+TimeoutStartSec=2h

@@ -1,0 +1,38 @@
+# InfraBridge host port registry. Every component of every project gets its own host port, so any
+# combination of projects can run on one machine (or one laptop) without a port clash.
+#
+# How to read it:
+# - hostPort: the port published on the host (and used in local URLs). Unique across this file.
+# - containerPort: the port the process listens on inside its container. Unchanged by this registry:
+#   containers have separate network namespaces, so equal container ports never clash, and the
+#   live deployments already depend on them.
+# - Blocks: application ports use 8N00-8N99 and database ports use 544N, where N is the project number.
+# - Production compose files that already run on a machine keep their current host-port default.
+#   Their registry port is set through the variable named in hostPortVar (see each repo's .env.example).
+#
+# Owner: Claude (registry). Copilot enforces it (validator and deploy helper), see handoff log.
+projects:
+  employee-hub:            # 1
+    api:          { hostPort: 8100, containerPort: 8050, hostPortVar: EMPLOYEE_HUB_API_HOST_PORT }
+    admin:        { hostPort: 8101, containerPort: 8080 }
+    web:          { hostPort: 8102, containerPort: 8080 }
+    db:           { hostPort: 5441, containerPort: 5432, hostPortVar: EMPLOYEE_HUB_DB_HOST_PORT, dev: true }
+  proscard:                # 2
+    api:          { hostPort: 8200, containerPort: 3000, hostPortVar: API_HOST_PORT }
+    web:          { hostPort: 8201, containerPort: 8080 }
+    db:           { hostPort: 5442, containerPort: 5432, hostPortVar: DB_HOST_PORT, dev: true }
+  visitor-kiosk:           # 3
+    api:          { hostPort: 8300, containerPort: 4000, hostPortVar: API_PORT }
+    web:          { hostPort: 8301, containerPort: 8080 }
+    db:           { hostPort: 5443, containerPort: 5432, hostPortVar: POSTGRES_PORT, dev: true }
+  prodetection:            # 4
+    handwriting-ocr: { hostPort: 8400, containerPort: 8000, hostPortVar: OCR_HOST_PORT }
+    web:          { hostPort: 8401, containerPort: 80, hostPortVar: WEB_HOST_PORT }
+  preppros:                # 5
+    api:          { hostPort: 8500, containerPort: 8000, hostPortVar: API_PORT }
+    hermes-agent: { hostPort: 8501, containerPort: 8642, hostPortVar: AGENT_PORT }
+    db:           { hostPort: 5445, containerPort: 5432, hostPortVar: POSTGRES_PORT, dev: true }
+
+# Already used by InfraBridge itself on cloud-tunnel-gateway (do not assign):
+reserved: [80, 443, 3001, 3002, 3003, 7000, 8080, 51820]
+# Dev servers that are not containers keep their tool defaults (Vite 5173, Expo/Metro 8081).

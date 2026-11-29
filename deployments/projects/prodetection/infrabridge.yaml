@@ -1,0 +1,37 @@
+version: 1
+project:
+  name: prodetection
+hostnameMode: persistent
+deployment:
+  environments: [staging, production]
+  target:
+    instance: iithawk-app-vm
+    arch: amd64
+  strategy: recreate
+  services:
+    handwriting-ocr:
+      source: { repo: MindPros/proDetection, path: . }
+      image: ghcr.io/sampathachalla/handwriting-ocr@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      port: 8000
+      hostPort: 8400            # deployments/port-registry.yaml
+      route: { type: private, path: /api }
+      healthCheck: { path: /api/health, timeoutSec: 120 }
+      env:
+        OMP_NUM_THREADS: "1"
+        PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+        STORAGE_BACKEND: local
+        STORAGE_ROOT: /app/data
+        PREPROCESS_RETENTION_HOURS: "24"
+        OPENAI_HANDWRITING_MODEL: gpt-6-luna
+      secrets: [OPENAI_API_KEY]
+      volumes:
+        - "ocr-data:/app/data"
+    web:
+      source: { repo: MindPros/proDetection, path: app }
+      image: ghcr.io/sampathachalla/handwriting-web@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      port: 80
+      hostPort: 8401            # deployments/port-registry.yaml
+      route: { type: public, path: / }
+      healthCheck: { path: /, timeoutSec: 30 }
+  database:
+    mode: none

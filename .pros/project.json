@@ -1,0 +1,17 @@
+{
+  "agent_disabled": {},
+  "disabled_skills": [],
+  "enabled_skills": [],
+  "integrations": {},
+  "schema_version": 1,
+  "stack": {
+    "frameworks": [],
+    "languages": [
+      "javascript/typescript"
+    ],
+    "monorepo": true,
+    "tests": [
+      "vitest"
+    ]
+  }
+}

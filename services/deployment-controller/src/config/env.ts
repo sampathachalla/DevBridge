@@ -4,9 +4,12 @@ export interface DeploymentControllerConfig {
   sqliteDbPath: string;
   logLevel: string;
   adminApiToken: string;
+  instanceManagerToken: string;
   secretsMasterKey: string;
   instanceManagerUrl: string;
   baseDomain: string;
+  /** ib_ops_controller connection to infrabridge-postgres over WireGuard (R-15). Unset: backups return 503. */
+  ibOpsDatabaseUrl?: string;
 }
 
 function intEnv(name: string, fallback: number): number {
@@ -31,8 +34,10 @@ export function loadConfig(): DeploymentControllerConfig {
     sqliteDbPath: process.env.DEPLOYMENT_SQLITE_DB_PATH ?? '/data/deployment-controller.sqlite',
     logLevel: process.env.LOG_LEVEL ?? 'info',
     adminApiToken,
+    instanceManagerToken: process.env.INSTANCE_MANAGER_TOKEN?.trim() || adminApiToken,
     secretsMasterKey,
     instanceManagerUrl: process.env.INSTANCE_MANAGER_URL ?? 'http://instance-manager:3002',
     baseDomain: process.env.INFRABRIDGE_DOMAIN ?? 'dev.34.57.225.191.nip.io',
+    ibOpsDatabaseUrl: process.env.IB_OPS_DATABASE_URL?.trim() || undefined,
   };
 }

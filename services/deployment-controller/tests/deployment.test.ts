@@ -4,6 +4,46 @@ import type { FastifyInstance } from 'fastify';
 import { openDatabase, runMigrations } from '../src/database/db.js';
 import { buildApp } from '../src/app.js';
 import type { DeploymentControllerConfig } from '../src/config/env.js';
+import type { DatabaseProvider } from '../src/databases/database-manager.js';
+import type { OperationDispatcher } from '../src/deployments/operation-client.js';
+import { isolatedRestoreName, type BackupJob, type BackupQueue } from '../src/databases/backup-queue.js';
+
+// In-memory stand-in for ib_ops.backup_jobs. The real runner on the database host is exercised
+// by the live acceptance test (Test C), not here.
+function createFakeBackupQueue(): BackupQueue & { complete(id: string): void } {
+  const jobs = new Map<string, BackupJob>();
+  let counter = 0;
+  const add = (job: Partial<BackupJob>): BackupJob => {
+    counter += 1;
+    const id = `00000000-0000-4000-8000-${String(counter).padStart(12, '0')}`;
+    const full = {
+      id, status: 'queued', source_backup_id: null, restore_target: null, checksum_sha256: null,
+      size_bytes: null, error: null, created_at: new Date().toISOString(), started_at: null,
+      finished_at: null, ...job,
+    } as BackupJob;
+    jobs.set(id, full);
+    return full;
+  };
+  return {
+    async enqueueBackup(database_name, requested_by) {
+      return add({ database_name, kind: 'backup', requested_by });
+    },
+    async enqueueRestore(database_name, source_backup_id, requested_by) {
+      return add({ database_name, kind: 'restore', source_backup_id, restore_target: isolatedRestoreName(), requested_by });
+    },
+    async list(database_name) {
+      return [...jobs.values()].filter((job) => job.database_name === database_name);
+    },
+    async get(id) {
+      return jobs.get(id);
+    },
+    complete(id) {
+      const job = jobs.get(id);
+      if (job) job.status = 'succeeded';
+    },
+  };
+}
+
 
 const testConfig: DeploymentControllerConfig = {
   port: 0,
@@ -11,19 +51,54 @@ const testConfig: DeploymentControllerConfig = {
   sqliteDbPath: ':memory:',
   logLevel: 'silent',
   adminApiToken: 'test-admin-token',
+  instanceManagerToken: 'test-instance-manager-token',
   secretsMasterKey: 'test-master-key-32-bytes-minimum!!',
   instanceManagerUrl: 'http://127.0.0.1:3002',
   baseDomain: 'dev.34.57.225.191.nip.io',
+};
+
+const testDatabaseProvider: DatabaseProvider = {
+  engine: 'postgresql',
+  buildConnectionString: ({ host, port, databaseName, username, password, tlsMode }) =>
+    `postgresql://${username}:${password}@${host}:${port}/${databaseName}?sslmode=${tlsMode}`,
+  provision: async () => {},
+};
+
+let activeReleaseId: string | null = null;
+const testOperationDispatcher: OperationDispatcher = {
+  async send(_instanceId, _correlationId, operationType, params) {
+    const operationParams = params as {
+      releaseId?: string;
+      targetReleaseId?: string;
+    };
+    if (operationType === 'deploy_compose') {
+      activeReleaseId = operationParams.releaseId ?? null;
+      return { ok: true, releaseId: activeReleaseId };
+    }
+    if (operationType === 'rollback_deployment') {
+      activeReleaseId = operationParams.targetReleaseId ?? null;
+      return { ok: true, releaseId: activeReleaseId };
+    }
+    return { ok: true, activeReleaseId };
+  },
 };
 
 describe('Phase 3 Deployment, Database, Secrets & Release Controller', () => {
   let db: Database.Database;
   let app: FastifyInstance;
 
+  let backupQueue: ReturnType<typeof createFakeBackupQueue>;
+
   beforeEach(async () => {
+    activeReleaseId = null;
     db = openDatabase(':memory:');
     runMigrations(db);
-    app = await buildApp(db, testConfig);
+    backupQueue = createFakeBackupQueue();
+    app = await buildApp(db, testConfig, {
+      databaseProvider: testDatabaseProvider,
+      operationDispatcher: testOperationDispatcher,
+      backupQueue,
+    });
   });
 
   afterEach(async () => {
@@ -32,6 +107,28 @@ describe('Phase 3 Deployment, Database, Secrets & Release Controller', () => {
   });
 
   const authHdr = { authorization: `Bearer ${testConfig.adminApiToken}` };
+  const composeYaml = `
+services:
+  web:
+    image: nginx@sha256:${'1'.repeat(64)}
+`;
+  const healthCheck = { service: 'web', path: '/', port: 80, timeoutSec: 30 };
+
+  async function waitForDeployment(id: string): Promise<Record<string, unknown>> {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const response = await app.inject({
+        method: 'GET',
+        url: `/api/v1/deployments/${id}`,
+        headers: authHdr,
+      });
+      const deployment = response.json().deployment as Record<string, unknown>;
+      if (['succeeded', 'failed', 'rolled_back', 'cancelled'].includes(String(deployment.status))) {
+        return deployment;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Deployment ${id} did not reach a terminal state`);
+  }
 
   it('validates safe infrabridge.yaml and rejects unsafe Compose manifests', async () => {
     const ok = await app.inject({
@@ -52,7 +149,7 @@ deployment:
         composeYaml: `
 services:
   web:
-    image: nginx:alpine
+    image: nginx@sha256:${'1'.repeat(64)}
 `,
       },
     });
@@ -146,6 +243,16 @@ services:
       payload: { name: 'emp-hub' },
     });
     const projectId = pRes.json().project.id;
+    const adminSecret = await app.inject({
+      method: 'POST',
+      url: '/api/v1/secrets',
+      headers: authHdr,
+      payload: {
+        name: 'postgres-provisioner',
+        category: 'database_provisioner',
+        value: 'postgresql://ib_provisioner:secret@10.99.0.1:5432/postgres?sslmode=require',
+      },
+    });
 
     const srvRes = await app.inject({
       method: 'POST',
@@ -157,6 +264,7 @@ services:
         engine: 'postgresql',
         host: '10.99.0.1',
         port: 5432,
+        adminSecretId: adminSecret.json().secret.id,
       },
     });
     expect(srvRes.statusCode).toBe(201);
@@ -174,7 +282,7 @@ services:
       },
     });
     expect(d1.statusCode).toBe(201);
-    expect(d1.json().database.database_name).toBe('employee_hub_production');
+    expect(d1.json().database.database_name).toBe('ib_employee_hub_production');
 
     // Idempotent second call
     const d2 = await app.inject({
@@ -198,7 +306,18 @@ services:
       url: `/api/v1/databases/${dbId}/backups`,
       headers: authHdr,
     });
-    expect(bak.statusCode).toBe(201);
+    expect(bak.statusCode).toBe(202);
+    expect(bak.json().backup.status).toBe('queued');
+
+    // A restore needs a finished backup; the runner on the database host would finish it.
+    const early = await app.inject({
+      method: 'POST',
+      url: `/api/v1/databases/${dbId}/restore`,
+      headers: authHdr,
+      payload: { backupId: bak.json().backup.id },
+    });
+    expect(early.statusCode).toBe(404);
+    backupQueue.complete(bak.json().backup.id);
 
     const rest = await app.inject({
       method: 'POST',
@@ -206,8 +325,8 @@ services:
       headers: authHdr,
       payload: { backupId: bak.json().backup.id },
     });
-    expect(rest.statusCode).toBe(200);
-    expect(rest.json().status).toBe('restored_isolated');
+    expect(rest.statusCode).toBe(202);
+    expect(rest.json().restore.restore_target).toMatch(/^ib_synth_restore_\d{8}t\d{6}z$/);
   });
 
   it('handles deployment approval, locking, release activation, and rollback', async () => {
@@ -228,11 +347,12 @@ services:
         projectId,
         environment: 'production',
         targetInstanceId: 'inst-1',
-        imageRef: 'ghcr.io/org/app:v1',
-        imageDigest: 'sha256:111',
+        composeYaml,
+        healthCheck,
       },
     });
     expect(dep1.statusCode).toBe(201);
+    await waitForDeployment(dep1.json().deployment.id);
     const rel1Id = dep1.json().release.id;
 
     // Release 2 (requires approval -> locks environment)
@@ -244,7 +364,8 @@ services:
         projectId,
         environment: 'production',
         targetInstanceId: 'inst-1',
-        imageRef: 'ghcr.io/org/app:v2',
+        composeYaml,
+        healthCheck,
         approvalRequired: true,
       },
     });
@@ -260,7 +381,8 @@ services:
         projectId,
         environment: 'production',
         targetInstanceId: 'inst-1',
-        imageRef: 'ghcr.io/org/app:v3',
+        composeYaml,
+        healthCheck,
       },
     });
     expect(locked.statusCode).toBe(409);
@@ -272,7 +394,7 @@ services:
       headers: authHdr,
     });
     expect(approved.statusCode).toBe(200);
-    expect(approved.json().deployment.status).toBe('succeeded');
+    expect((await waitForDeployment(dep2.json().deployment.id)).status).toBe('succeeded');
 
     // Rollback to Release 1
     const rb = await app.inject({

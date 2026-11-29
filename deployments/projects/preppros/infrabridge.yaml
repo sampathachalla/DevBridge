@@ -1,0 +1,63 @@
+# PrepPros. Source: Desktop/PrepPros (branch infrabridge/onboarding). Owner: Claude.
+# Describes the project only. Live onboarding is a separate approval (spec.md User Story 3).
+version: 1
+project:
+  name: preppros
+hostnameMode: persistent
+deployment:
+  environments: [staging, production]
+  target:
+    # Placeholder until onboarding is approved. Every image below is published for amd64 and arm64.
+    instance: iithawk-app-vm
+    arch: amd64
+  strategy: recreate
+  services:
+    api:
+      source: { repo: PrepPros, path: api, dockerfile: Dockerfile, target: api }
+      image: ghcr.io/sampathachalla/preppros-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      port: 8000
+      hostPort: 8500            # deployments/port-registry.yaml
+      route: { type: public, path: / }
+      healthCheck: { path: /health, timeoutSec: 60 }
+      env:
+        NODE_ENV: production
+        AGENT_URL: http://hermes-agent:8642          # private sibling service
+        MIGRATE_ON_START: "false"                    # migrations run as the migrate step below
+        SUPABASE_DB_CA_CERT: /app/supabase/supabase-ca.crt
+        SUPABASE_BACKUP_BUCKET: preppros-backups
+      secrets:
+        - DATABASE_URL
+        - HERMES_API_KEY
+        - AGENT_TOOLS_KEY
+        - SUPABASE_URL
+        - SUPABASE_PUBLISHABLE_KEY
+        - SUPABASE_DB_URL
+        - SUPABASE_SECRET_KEY
+        - BRIGHT_DATA_API_KEY
+        - YOUTUBE_API_KEY
+      migrate: { command: ["node", "prisma/deploy.mjs"] }
+      volumes: []
+    hermes-agent:
+      source: { repo: PrepPros, path: api/agent, dockerfile: Dockerfile, target: hermes-agent }
+      image: ghcr.io/sampathachalla/preppros-hermes-agent@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      port: 8642
+      hostPort: 8501            # deployments/port-registry.yaml
+      route: { type: private }                       # only the API may call it: its API server can run tools
+      healthCheck: { path: /health, timeoutSec: 120 }
+      env:
+        PREPPROS_API_URL: http://api:8000            # private sibling service
+      secrets:
+        - OPENAI_API_KEY
+        - API_SERVER_KEY                             # same value as the api service's HERMES_API_KEY
+        - AGENT_TOOLS_KEY
+      volumes:
+        - { name: hermes-data, target: /opt/data }   # chat history, sessions and logs
+  clients:
+    - name: mobile
+      kind: expo
+      # Builds made with EXPO_PUBLIC_BACKEND_TARGET=oci read this variable. Set it to the api route's public URL.
+      apiUrlEnv: EXPO_PUBLIC_OCI_API_URL
+  database:
+    # The database the project uses today. It needs the pgvector extension (Dockerfile target "database").
+    mode: existing
+    secretRef: DATABASE_URL

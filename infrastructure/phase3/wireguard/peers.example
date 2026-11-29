@@ -1,0 +1,12 @@
+# name|public-key|allowed-ip-cidr|endpoint-or-empty|source-public-ip (hub only)
+# Addresses follow research.md R-07. Public keys only: private keys never leave their host.
+#
+# Hub file (on employeehub-a1-20260816-1635), one line per approved peer. The last field is the
+# peer's public IP; the hub accepts UDP 51820 only from these addresses.
+cloud-tunnel-gateway|REPLACE_WITH_PUBLIC_KEY|10.99.0.2/32||REPLACE_WITH_PEER_PUBLIC_IP
+iithawk-app-vm|REPLACE_WITH_PUBLIC_KEY|10.99.0.11/32||REPLACE_WITH_PEER_PUBLIC_IP
+groxiepilot-app-vm|REPLACE_WITH_PUBLIC_KEY|10.99.0.12/32||REPLACE_WITH_PEER_PUBLIC_IP
+employeehub-a1-20260816-1640|REPLACE_WITH_PUBLIC_KEY|10.99.0.13/32||REPLACE_WITH_PEER_PUBLIC_IP
+
+# Peer file (on each peer), a single line for the hub:
+# employeehub-a1-20260816-1635|REPLACE_WITH_HUB_PUBLIC_KEY|10.99.0.1/32|132.145.186.1:51820|

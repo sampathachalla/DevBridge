@@ -27,6 +27,7 @@ export type ApiScope =
   | 'logs:read'
   | 'events:read'
   | 'operations:execute'
+  | 'instances:operate'
   | 'agents:manage'
   | 'audit:read';
 
@@ -139,7 +140,90 @@ export type OperationType =
   | 'refresh_inventory'
   | 'refresh_metrics'
   | 'get_container_logs'
-  | 'get_service_logs';
+  | 'get_service_logs'
+  | 'deploy_compose'
+  | 'deployment_status'
+  | 'deployment_logs'
+  | 'rollback_deployment';
+
+export type DeploymentOperationType =
+  | 'deploy_compose'
+  | 'deployment_status'
+  | 'deployment_logs'
+  | 'rollback_deployment';
+
+export type DeployErrorCode =
+  | 'UNSAFE_COMPOSE'
+  | 'NOT_ALLOWED'
+  | 'HEALTH_FAILED'
+  | 'DOCKER_ERROR'
+  | 'TIMEOUT';
+
+export interface DeploymentHealthCheck {
+  service: string;
+  path: string;
+  port: number;
+  timeoutSec: number;
+}
+
+export interface DeployComposeParams {
+  projectId: string;
+  environment: string;
+  releaseId: string;
+  idempotencyKey: string;
+  composeYaml: string;
+  composeSha256: string;
+  images: string[];
+  env: Record<string, string>;
+  strategy: 'recreate' | 'blue-green';
+  healthCheck: DeploymentHealthCheck;
+}
+
+export interface DeployComposeResult {
+  ok: boolean;
+  releaseId?: string;
+  services?: Array<{
+    name: string;
+    containerId: string;
+    state: string;
+    health: string | null;
+  }>;
+  code?: DeployErrorCode;
+  message?: string;
+}
+
+export interface DeploymentStatusParams {
+  projectId: string;
+  environment: string;
+}
+
+export interface DeploymentStatusResult {
+  ok: boolean;
+  activeReleaseId: string | null;
+  services: Array<{
+    name: string;
+    containerId: string;
+    state: string;
+    health: string | null;
+  }>;
+}
+
+export interface DeploymentLogsParams extends DeploymentStatusParams {
+  service: string;
+  tailLines: number;
+}
+
+export interface DeploymentLogsResult {
+  ok: boolean;
+  lines: string[];
+}
+
+export interface RollbackDeploymentParams extends DeploymentStatusParams {
+  targetReleaseId: string;
+  idempotencyKey: string;
+}
+
+export type RollbackDeploymentResult = DeployComposeResult;
 
 export interface AgentEnvelope {
   protocolVersion: string;

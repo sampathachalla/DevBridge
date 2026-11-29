@@ -489,6 +489,7 @@ export class AgentHub {
     operationId: string,
     operationType: string,
     params: Record<string, unknown>,
+    timeoutMs = this.operationTimeoutMs,
   ): Promise<Record<string, unknown>> {
     const conn = this.connections.get(instanceId);
     if (!conn || conn.socket.readyState !== 1) {
@@ -499,18 +500,30 @@ export class AgentHub {
       const timer = setTimeout(() => {
         this.pendingOps.delete(operationId);
         reject(new Error('Operation timed out waiting for agent'));
-      }, this.operationTimeoutMs);
+      }, timeoutMs);
 
       this.pendingOps.set(operationId, { resolve, reject, timer });
-      conn.socket.send(
-        JSON.stringify({
+      try {
+        conn.socket.send(
+          JSON.stringify({
           protocolVersion: '1.0',
           type: 'operation_request',
           correlationId: operationId,
           timestamp: new Date().toISOString(),
           payload: { operationId, operationType, params },
-        }),
-      );
+          }),
+          (err) => {
+            if (!err) return;
+            clearTimeout(timer);
+            this.pendingOps.delete(operationId);
+            reject(err);
+          },
+        );
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingOps.delete(operationId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 

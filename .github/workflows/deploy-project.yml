@@ -37,6 +37,8 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # A release normally takes a few minutes; a stuck run must not hold the project's queue.
+    timeout-minutes: 30
     environment: ${{ inputs.environment }}
     # One release at a time per project and environment; a newer push waits rather than cancels.
     concurrency:
@@ -72,8 +74,8 @@ jobs:
       - name: Validate deployment manifest
         run: node "$INFRABRIDGE_CLI" validate -f "${{ inputs.manifest }}"
 
-      # Builds for the target's architecture; arm64 targets build under QEMU emulation.
-      - uses: docker/setup-qemu-action@v3
+      # GitHub's runners are amd64, so this pipeline builds amd64 targets only (natively). arm64
+      # (OCI) targets are refused in seconds and deploy directly: runbook §9.
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to ghcr with the repository's own token
@@ -84,7 +86,9 @@ jobs:
           password: ${{ github.token }}
 
       - name: Build and push images
-        run: node "$INFRABRIDGE_CLI" images build -f "${{ inputs.manifest }}" --environment "${{ inputs.environment }}" --output infrabridge-images.json
+        run: |
+          node "$INFRABRIDGE_CLI" images build -f "${{ inputs.manifest }}" --environment "${{ inputs.environment }}" \
+            --allow-arch amd64 --cache --output infrabridge-images.json
 
       - name: Deploy
         run: |
@@ -101,7 +105,7 @@ jobs:
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
           if [ -n "$pending" ]; then
             node "$INFRABRIDGE_CLI" images build -f "${{ inputs.manifest }}" --environment "${{ inputs.environment }}" \
-              --only "$pending" --output infrabridge-images-routes.json
+              --only "$pending" --allow-arch amd64 --cache --output infrabridge-images-routes.json
             jq -s '{images: (.[0].images + .[1].images), unresolved: .[1].unresolved}' \
               infrabridge-images.json infrabridge-images-routes.json > infrabridge-images-final.json
           fi

@@ -30,6 +30,7 @@ const DATABASE_VARIABLES = ['DATABASE_URL', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB
 const DATABASE_CA_MOUNT = '/usr/local/share/infrabridge/postgres-ca.crt:/run/infrabridge/postgres-ca.crt:ro';
 const DATABASE_CA_PATH = '/run/infrabridge/postgres-ca.crt';
 const DATABASE_HOST_ENTRY = 'db.infrabridge.internal:10.99.0.1';
+const CONTAINER_LOGGING = { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } };
 
 export interface DeploymentDatabaseManifest {
   mode?: string;
@@ -101,6 +102,8 @@ export function compileDeploymentServices(
       ...(service.hostPort ? { ports: [`127.0.0.1:${service.hostPort}:${service.port}`] } : {}),
       ...(serviceVolumes.length > 0 ? { volumes: serviceVolumes } : {}),
       ...(usesDatabase ? { extra_hosts: [DATABASE_HOST_ENTRY] } : {}),
+      // Bounded logs: Docker keeps json-file logs forever by default and fills the disk.
+      logging: CONTAINER_LOGGING,
     };
     composeServices[name] = compiled;
 

@@ -62,6 +62,8 @@ export function registerImageCommands(program: Command): void {
     .option('--tag <tag>', 'Image tag (default: the first 12 characters of GITHUB_SHA, else "manual")')
     .option('--only <services>', 'Comma-separated services to build (default: all with a source)')
     .option('--output <path>', 'Where to write the result JSON', 'infrabridge-images.json')
+    .option('--allow-arch <list>', 'Refuse targets of any other architecture (comma-separated, e.g. amd64)')
+    .option('--cache', 'Reuse and update a layer cache kept in the registry (<image>:buildcache)', false)
     .option('--token <token>')
     .option('--controller <url>')
     .action(async (opts) => {
@@ -72,6 +74,15 @@ export function registerImageCommands(program: Command): void {
       };
       const arch = dep.target?.arch;
       if (arch !== 'amd64' && arch !== 'arm64') throw new Error('deployment.target.arch must be amd64 or arm64');
+      if (opts.allowArch && !String(opts.allowArch).split(',').map((a: string) => a.trim()).includes(arch)) {
+        // CI builds only what its runners build natively; emulated arm64 builds take ~30 minutes
+        // and hold the project's deploy queue. arm64 targets deploy directly (runbook §9).
+        console.error(
+          `This target is ${arch}; this pipeline builds only ${opts.allowArch}. ` +
+            'Deploy arm64 targets directly from an arm64 machine (docs/deployment/onboarding.md §9).',
+        );
+        process.exit(1);
+      }
       const only = opts.only ? new Set(String(opts.only).split(',').map((s: string) => s.trim())) : undefined;
       const selected = Object.entries(dep.services ?? {}).filter(
         ([name, service]) => service.source && (!only || only.has(name)),
@@ -107,6 +118,11 @@ export function registerImageCommands(program: Command): void {
           const metadata = join(work, `${name}.json`);
           const args = ['buildx', 'build', '--platform', `linux/${arch}`, '-f', dockerfile, '-t', `${repository}:${tag}`];
           if (service.source!.target) args.push('--target', service.source!.target);
+          if (opts.cache) {
+            // Unchanged layers (dependency installs) come from the previous build of this image.
+            args.push('--cache-from', `type=registry,ref=${repository}:buildcache`);
+            args.push('--cache-to', `type=registry,ref=${repository}:buildcache,mode=max`);
+          }
           let pending = false;
           for (const [key, raw] of Object.entries(service.build?.args ?? {})) {
             const value = raw.replace(ROUTE_REFERENCE, (_m, routeService: string) => {

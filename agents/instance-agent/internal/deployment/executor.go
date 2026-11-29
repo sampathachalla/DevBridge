@@ -294,6 +294,11 @@ func addTunnelSidecars(compose []byte, params *operationParams) ([]byte, error) 
 			"image":      tunnel.Image,
 			"restart":    "unless-stopped",
 			"depends_on": []interface{}{tunnel.Service},
+			// Bounded logs (frpc reconnects can be chatty); Docker keeps json-file logs forever.
+			"logging": map[string]interface{}{
+				"driver":  "json-file",
+				"options": map[string]interface{}{"max-size": "10m", "max-file": "3"},
+			},
 			"environment": map[string]interface{}{
 				"IB_TUNNEL_API":        tunnel.APIURL,
 				"IB_TUNNEL_TOKEN":      "${" + tunnelTokenVariable(index) + "}",

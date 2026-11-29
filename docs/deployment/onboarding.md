@@ -278,3 +278,31 @@ update them.
 
 Build-time values must be public (`build.args` end up in the image). Runtime secrets stay in the
 InfraBridge secret store (step 2) and never pass through GitHub.
+
+## 9. Deploying to OCI (arm64) directly
+
+GitHub's runners are amd64, so the shared workflow builds **amd64 targets only** (the Google Cloud
+VMs) and refuses arm64 targets in seconds: an emulated arm64 build takes about 30 minutes and holds
+the project's deploy queue. Deploy arm64 targets (the OCI A1 VMs) from an arm64 machine instead,
+such as an Apple Silicon Mac, where the build is native:
+
+```bash
+cd <project-repo>
+export INFRABRIDGE_CONTROLLER_URL=https://control.34.57.225.191.nip.io
+export INFRABRIDGE_DEPLOY_TOKEN="$(cat ~/.infrabridge/deploy-token-<project>)"
+infrabridge images build -f infrabridge.deploy.yaml --environment production --cache --output images.json
+infrabridge deploy production -f infrabridge.deploy.yaml --images images.json --wait
+```
+
+The machine must be logged in to ghcr with `write:packages`. If `images.json` lists services under
+`unresolved` (a build-time `${route:…}` URL that did not exist yet), run both commands again: the
+second build gets the allocated URL.
+
+## 10. Resource limits
+
+- **CI:** one deployment per project and environment at a time (later pushes queue); a run stops
+  after 30 minutes; image layers are cached in the registry (`<image>:buildcache`), so unchanged
+  dependency installs are not rebuilt.
+- **Deploy hosts:** every deployed container and tunnel sidecar keeps at most 3 × 10 MB of logs;
+  `infrabridge-image-prune.timer` removes unused images and build cache older than 3 days, daily
+  (`infrastructure/phase3/host-maintenance/`).

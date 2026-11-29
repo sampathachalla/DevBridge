@@ -42,6 +42,7 @@ export function registerDeploymentCommands(program: Command): void {
     .option('--dry-run', 'Show deployment plan without executing', false)
     .option('--token <token>', 'API token')
     .option('--controller <url>', 'Controller URL')
+    .option('--target <instanceId>', 'Target instance ID (overrides the manifest)')
     .action(async (environment, opts) => {
       const cfg = getDeployConfig(opts.token, opts.controller);
       const yamlContent = readFileSync(resolve(process.cwd(), opts.file), 'utf8');
@@ -50,13 +51,42 @@ export function registerDeploymentCommands(program: Command): void {
         strategy?: 'recreate' | 'blue-green';
         composeFile?: string;
         image?: string;
-        environments?: Record<string, { target: string; approvalRequired?: boolean }>;
+        environments?: Record<string, { target: string; approvalRequired?: boolean }> | string[];
+        target?: { instance: string; arch: string };
+        services?: Record<string, { port: number; route?: { type?: string }; healthCheck?: { path: string; timeoutSec?: number } }>;
+        database?: { mode?: string };
       };
-      const envCfg = dep.environments?.[environment];
+      // Two manifest shapes: a map of environments with their own target, or (Phase 3) a list of
+      // environment names that share deployment.target.
+      let envCfg: { target: string; approvalRequired?: boolean } | undefined;
+      if (Array.isArray(dep.environments)) {
+        if (dep.environments.includes(environment) && dep.target?.instance) {
+          envCfg = { target: dep.target.instance };
+        }
+      } else {
+        envCfg = dep.environments?.[environment];
+      }
       if (!envCfg) {
-        console.error(`Environment "${environment}" not defined in infrabridge.yaml`);
+        console.error(`Environment "${environment}" not defined in ${opts.file}`);
         process.exit(1);
       }
+      if (opts.target) envCfg = { ...envCfg, target: opts.target };
+
+      // The health check: the first public service with one, else the first service with one.
+      const services = Object.entries(dep.services ?? {});
+      const checked =
+        services.find(([, s]) => s.route?.type === 'public' && s.healthCheck) ?? services.find(([, s]) => s.healthCheck);
+      const healthCheck = checked
+        ? {
+            service: checked[0],
+            path: checked[1].healthCheck!.path,
+            port: checked[1].port,
+            timeoutSec: checked[1].healthCheck!.timeoutSec ?? 60,
+          }
+        : undefined;
+      // `managed`: the controller uses (or provisions) the project's database in the central
+      // infrabridge-postgres and injects DATABASE_URL and DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD.
+      const database = dep.database?.mode === 'managed' ? { mode: 'managed' as const } : undefined;
       const { project } = await req<{ project: { id: string } }>(cfg, 'POST', '/deploy-projects', {
         name: parsed.project.name,
       });
@@ -77,6 +107,12 @@ export function registerDeploymentCommands(program: Command): void {
         console.log(JSON.stringify(plan, null, 2));
         return;
       }
+      if (!composeYaml) {
+        console.error(
+          'deployment.composeFile is required: the controller deploys a Compose file (generating one from deployment.services is not implemented yet).',
+        );
+        process.exit(1);
+      }
 
       const result = await req(cfg, 'POST', '/deployments', {
         projectId: project.id,
@@ -86,6 +122,8 @@ export function registerDeploymentCommands(program: Command): void {
         composeYaml,
         imageRef: dep.image,
         approvalRequired: envCfg.approvalRequired,
+        healthCheck,
+        database,
       });
       console.log(JSON.stringify(result, null, 2));
     });

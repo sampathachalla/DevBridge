@@ -36,7 +36,7 @@ export async function buildApp(
     config.instanceManagerUrl,
     config.instanceManagerToken,
   );
-  const orchestrator = new DeploymentOrchestrator(db, events, secrets, dispatcher);
+  const orchestrator = new DeploymentOrchestrator(db, events, secrets, dispatcher, databases);
 
   const backups = options.backupQueue
     ?? (config.ibOpsDatabaseUrl ? createBackupQueue(config.ibOpsDatabaseUrl) : undefined);

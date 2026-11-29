@@ -130,8 +130,16 @@ services:
       SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-${SESSION_SIGNING_SECRET}}
       INSTANCE_MANAGER_URL: http://instance-manager:3002
       INFRABRIDGE_DOMAIN: ${INFRABRIDGE_DOMAIN}
+      # Central infrabridge-postgres over WireGuard (this host is peer 10.99.0.2). The certificate
+      # is issued for db.infrabridge.internal, so clients connect by that name, not the IP.
+      IB_OPS_DATABASE_URL: ${IB_OPS_DATABASE_URL:-}
+      POSTGRES_CA_CERT_PATH: /run/infrabridge/postgres-ca.crt
+      NODE_EXTRA_CA_CERTS: /run/infrabridge/postgres-ca.crt
+    extra_hosts:
+      - "db.infrabridge.internal:10.99.0.1"
     volumes:
       - deployment_registry_data:/data
+      - /usr/local/share/infrabridge/postgres-ca.crt:/run/infrabridge/postgres-ca.crt:ro
     networks:
       - infrabridge_net
     healthcheck:

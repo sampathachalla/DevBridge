@@ -308,24 +308,159 @@ export class DatabaseManager {
     };
   }
 
+  /**
+   * Records a database that already exists on a registered server. With roleName and password
+   * (the database's own runtime role), the connection string is stored as an encrypted secret,
+   * so deployments can inject it like a provisioned database. Adopting the same
+   * project/environment/logical name again returns the existing record unchanged.
+   */
   adoptExistingDatabase(params: {
     projectId: string;
     environmentName: string;
     serverId: string;
     logicalName: string;
     databaseName: string;
-    mode: 'existing' | 'external';
+    mode: 'managed' | 'existing' | 'external';
+    roleName?: string;
+    password?: string;
+    ownerId?: string;
+    actorId?: string;
   }) {
     const dbName = validateSqlIdentifier(params.databaseName);
+    const existing = this.db
+      .prepare(
+        `SELECT * FROM managed_databases WHERE project_id = ? AND environment_name = ? AND logical_name = ? LIMIT 1`,
+      )
+      .get(params.projectId, params.environmentName, params.logicalName);
+    if (existing) return existing;
+
+    const server = this.db
+      .prepare(`SELECT * FROM database_servers WHERE id = ? OR name = ? LIMIT 1`)
+      .get(params.serverId, params.serverId) as
+      | { id: string; engine: string; host: string; port: number; tls_mode: string }
+      | undefined;
+    if (!server) throw new Error('Database server not found');
+    if (Boolean(params.roleName) !== Boolean(params.password)) {
+      throw new Error('roleName and password must be given together');
+    }
+
     const id = randomUUID();
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO managed_databases (id, project_id, environment_name, server_id, logical_name, database_name, mode, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'adopted', ?)`,
-      )
-      .run(id, params.projectId, params.environmentName, params.serverId, params.logicalName, dbName, params.mode, now);
+    let runtime: { roleName: string; secretId: string } | undefined;
+    if (params.roleName && params.password) {
+      const roleName = validateSqlIdentifier(params.roleName);
+      const provider = this.providers.get(server.engine);
+      if (!provider) throw new Error(`Unsupported database engine: ${server.engine}`);
+      const secret = this.secrets.upsertSecret({
+        ownerId: params.ownerId ?? params.actorId ?? 'system',
+        projectId: params.projectId,
+        environmentName: params.environmentName,
+        name: `db:${params.logicalName}:url:${id}`,
+        category: 'database_connection_string',
+        value: provider.buildConnectionString({
+          host: server.host,
+          port: server.port,
+          databaseName: dbName,
+          username: roleName,
+          password: params.password,
+          tlsMode: server.tls_mode,
+        }),
+        actorId: params.actorId ?? 'system',
+      });
+      runtime = { roleName, secretId: secret.id };
+    }
+
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO managed_databases (id, project_id, environment_name, server_id, logical_name, database_name, mode, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'adopted', ?)`,
+        )
+        .run(id, params.projectId, params.environmentName, server.id, params.logicalName, dbName, params.mode, now);
+      if (runtime) {
+        this.db
+          .prepare(
+            `INSERT INTO database_roles (id, database_id, role_name, role_type, secret_id, created_at)
+             VALUES (?, ?, ?, 'runtime', ?, ?)`,
+          )
+          .run(randomUUID(), id, runtime.roleName, runtime.secretId, now);
+      }
+    }).immediate();
     return this.db.prepare(`SELECT * FROM managed_databases WHERE id = ?`).get(id);
+  }
+
+  /**
+   * Environment variables for a deployment from its database's runtime credential: DATABASE_URL
+   * plus DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD for apps that read the parts, and
+   * PGSSLMODE for node-postgres clients.
+   */
+  resolveDeploymentEnv(databaseId: string, projectId: string): Record<string, string> {
+    const row = this.db
+      .prepare(
+        `SELECT r.secret_id FROM managed_databases d
+         JOIN database_roles r ON r.database_id = d.id AND r.role_type = 'runtime'
+         WHERE d.id = ? AND d.project_id = ?`,
+      )
+      .get(databaseId, projectId) as { secret_id: string | null } | undefined;
+    if (!row?.secret_id) throw new Error(`Database ${databaseId} has no runtime credential`);
+    const connectionString = this.secrets.resolveSecretValueById(row.secret_id);
+    if (!connectionString) throw new Error(`Database ${databaseId} credential was not found`);
+    const url = new URL(connectionString);
+    const env: Record<string, string> = {
+      DATABASE_URL: connectionString,
+      DB_HOST: url.hostname,
+      DB_PORT: url.port || '5432',
+      DB_NAME: decodeURIComponent(url.pathname.replace(/^\//, '')),
+      DB_USER: decodeURIComponent(url.username),
+      DB_PASSWORD: decodeURIComponent(url.password),
+    };
+    const sslMode = url.searchParams.get('sslmode');
+    if (sslMode) env.PGSSLMODE = sslMode;
+    return env;
+  }
+
+  /**
+   * The database a deployment of a `database.mode: managed` project uses: the one already
+   * recorded for this project/environment/logical name, or a new one provisioned on the given
+   * server (default: the only active PostgreSQL server).
+   */
+  async ensureDeploymentDatabase(params: {
+    ownerId: string;
+    actorId: string;
+    projectId: string;
+    projectName: string;
+    environmentName: string;
+    logicalName?: string;
+    serverId?: string;
+  }): Promise<string> {
+    const logicalName = params.logicalName ?? 'main';
+    const existing = this.db
+      .prepare(
+        `SELECT id, status FROM managed_databases WHERE project_id = ? AND environment_name = ? AND logical_name = ? LIMIT 1`,
+      )
+      .get(params.projectId, params.environmentName, logicalName) as { id: string; status: string } | undefined;
+    if (existing && (existing.status === 'provisioned' || existing.status === 'adopted')) return existing.id;
+
+    let serverId = params.serverId;
+    if (!serverId) {
+      const servers = this.db
+        .prepare(`SELECT id FROM database_servers WHERE engine = 'postgresql' AND status = 'active'`)
+        .all() as Array<{ id: string }>;
+      if (servers.length !== 1) {
+        throw new Error('Managed database needs a serverId: there is not exactly one active PostgreSQL server');
+      }
+      serverId = servers[0]!.id;
+    }
+    const result = await this.provisionManagedDatabase({
+      ownerId: params.ownerId,
+      projectId: params.projectId,
+      environmentName: params.environmentName,
+      serverId,
+      logicalName,
+      baseDatabaseName: params.projectName.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+      actorId: params.actorId,
+    });
+    return (result.database as { id: string }).id;
   }
 
   recordBackup(params: {

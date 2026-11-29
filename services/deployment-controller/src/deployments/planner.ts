@@ -14,6 +14,8 @@ export class UnsafeManifestError extends Error {
 
 const RESOURCE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
 const SHORT_PORT = /^127\.0\.0\.1:(\d{1,5}):(\d{1,5})(\/(tcp|udp))?$/;
+// The one bind mount allowed outside ./data, and only read-only. Must match compose.go.
+const DATABASE_CA_CERT_PATH = '/usr/local/share/infrabridge/postgres-ca.crt';
 const RESERVED_HOST_PORTS = new Set([22, 80, 443, 3001, 3002, 3003, 5432, 5433, 7000, 51820]);
 // Service keys that give a container host-level access or reach into other projects.
 const FORBIDDEN_SERVICE_KEYS = [
@@ -178,9 +180,11 @@ function validateVolume(value: unknown, serviceName: string): void {
   let source: string;
   let target: string;
   let type: string | undefined;
+  let readOnly = false;
   if (typeof value === 'string') {
     const parts = value.split(':');
     [source = '', target = ''] = parts;
+    readOnly = (parts[2] ?? '').split(',').includes('ro');
     if (!target) {
       throw new UnsafeManifestError(`Service "${serviceName}": invalid volume mount`);
     }
@@ -191,6 +195,7 @@ function validateVolume(value: unknown, serviceName: string): void {
     source = typeof value.source === 'string' ? value.source : '';
     target = typeof value.target === 'string' ? value.target : '';
     type = typeof value.type === 'string' ? value.type : undefined;
+    readOnly = value.read_only === true;
     if (!target) {
       throw new UnsafeManifestError(`Service "${serviceName}": long-form volume requires a target`);
     }
@@ -211,6 +216,8 @@ function validateVolume(value: unknown, serviceName: string): void {
     source.startsWith('~') ||
     source.includes('/');
   if (!isBind) return;
+  // The InfraBridge database CA certificate (public, root-owned) may be mounted read-only.
+  if (source === DATABASE_CA_CERT_PATH && readOnly && (type === undefined || type === 'bind')) return;
 
   // Trailing slashes are dropped to match Go's filepath.Clean ("data/" is "data").
   if (!source || path.isAbsolute(source) || path.normalize(source).replace(/\/+$/, '') !== 'data') {

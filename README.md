@@ -306,4 +306,4 @@ cp ~/Desktop/MindPros/DevBridge/templates/project-kit/github-workflow-deploy.yml
    ```
    Set `INFRABRIDGE_CONTROLLER_URL` and `INFRABRIDGE_DEPLOY_TOKEN` in the repository's GitHub Actions secrets. The workflow validates on every push and pull request to `main` and deploys only when run by hand.
 
-   Status: controller deploys of `deployment.services` manifests are not implemented yet (the CLI reads only the map form of `deployment.environments`, and the controller needs a compose file). See `docs/phase3/handoff-log.md`.
+   Status: the CLI reads both shapes of `deployment.environments`, derives the health check from `deployment.services`, and with `database.mode: managed` the controller uses (or provisions) the project's database in `infrabridge-postgres` and injects `DATABASE_URL` plus `DB_HOST`/`DB_PORT`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`. A Compose file (`deployment.composeFile`) is still required: generating one from `deployment.services` is not implemented. `deployment.target.instance` must be the instance ID (or pass `--target <instanceId>`). See `docs/phase3/handoff-log.md`.

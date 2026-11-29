@@ -5,6 +5,7 @@ import type {
   DeploymentOperationType,
 } from '@infrabridge/instance-contracts';
 import type { DeploymentEventBus } from '../auth/auth.js';
+import type { DatabaseManager } from '../databases/database-manager.js';
 import type { SecretsManager } from '../secrets/secrets-manager.js';
 import { validateComposeSafety } from './planner.js';
 import type { OperationDispatcher } from './operation-client.js';
@@ -33,6 +34,8 @@ interface DeploymentPlan {
   secretRefs?: Array<{ id: string; version: number }>;
   images?: string[];
   healthCheck?: DeployComposeParams['healthCheck'];
+  /** Managed databases whose runtime credential is injected (DATABASE_URL, DB_*). */
+  databaseIds?: string[];
 }
 
 const FINAL_STATES = new Set(['succeeded', 'failed', 'rolled_back', 'cancelled']);
@@ -45,6 +48,7 @@ export class DeploymentOrchestrator {
     private readonly events: DeploymentEventBus,
     private readonly secrets: SecretsManager,
     private readonly dispatcher: OperationDispatcher,
+    private readonly databases?: DatabaseManager,
   ) {}
 
   async run(deploymentId: string): Promise<void> {
@@ -85,10 +89,15 @@ export class DeploymentOrchestrator {
       await this.transition(deployment, 'preparing');
 
       if (!plan.healthCheck) throw new Error('Deployment plan must include a health check');
-      const env = this.secrets.resolveForDeployment(
-        deployment.project_id,
-        deployment.environment_name,
-        plan.secretRefs ?? [],
+      // Database variables first, so a secret the deployment names explicitly takes precedence.
+      const env: Record<string, string> = {};
+      for (const databaseId of plan.databaseIds ?? []) {
+        if (!this.databases) throw new Error('Deployment needs a database but no database manager is configured');
+        Object.assign(env, this.databases.resolveDeploymentEnv(databaseId, deployment.project_id));
+      }
+      Object.assign(
+        env,
+        this.secrets.resolveForDeployment(deployment.project_id, deployment.environment_name, plan.secretRefs ?? []),
       );
       const compose = validateComposeSafety(release.compose_yaml);
       const deployParams: DeployComposeParams = {

@@ -265,6 +265,8 @@ export async function registerRoutes(
       idempotencyKey?: string;
       secretRefs?: Array<{ id: string; version: number }>;
       healthCheck?: { service: string; path: string; port: number; timeoutSec: number };
+      /** `managed`: use (or provision) this project's database and inject DATABASE_URL and DB_*. */
+      database?: { mode: 'managed'; logicalName?: string; serverId?: string };
     };
 
     if (body.idempotencyKey) {
@@ -296,6 +298,26 @@ export async function registerRoutes(
       }
       if (body.targetArch && body.imageArches) {
         verifyArchitectureCompatibility(body.targetArch, body.imageArches);
+      }
+
+      const databaseIds: string[] = [];
+      if (body.database !== undefined) {
+        if (body.database.mode !== 'managed') throw new Error('database.mode must be "managed"');
+        const project = db.prepare(`SELECT name FROM projects WHERE id = ?`).get(body.projectId) as
+          | { name: string }
+          | undefined;
+        if (!project) throw new Error('Project not found');
+        databaseIds.push(
+          await databases.ensureDeploymentDatabase({
+            ownerId: request.depAuth!.actorId,
+            actorId: request.depAuth!.actorId,
+            projectId: body.projectId,
+            projectName: project.name,
+            environmentName: body.environment,
+            logicalName: body.database.logicalName,
+            serverId: body.database.serverId,
+          }),
+        );
       }
 
       const lockKey = `${body.projectId}:${body.environment}`;
@@ -368,6 +390,7 @@ export async function registerRoutes(
             versionNumber,
             previousReleaseId: env?.active_release_id ?? null,
             secretRefs: body.secretRefs ?? [],
+            databaseIds,
             healthCheck: body.healthCheck,
             images: composePlan.images,
           }),
@@ -402,7 +425,7 @@ export async function registerRoutes(
       }
       return reply.code(201).send(response);
     } catch (err) {
-      return reply.code(400).send({ error: 'DEPLOYMENT_ERROR', message: err instanceof Error ? err.message : String(err) });
+      return reply.code(400).send({ error: 'DEPLOYMENT_ERROR', message: secrets.redact(err instanceof Error ? err.message : String(err)) });
     }
   });
 
@@ -543,13 +566,31 @@ export async function registerRoutes(
       serverId: string;
       logicalName: string;
       databaseName: string;
-      mode?: 'existing' | 'external';
+      mode?: 'managed' | 'existing' | 'external';
+      roleName?: string;
+      password?: string;
     };
-    const adopted = databases.adoptExistingDatabase({
-      ...body,
-      mode: body.mode ?? 'existing',
-    });
-    return reply.code(201).send({ database: adopted });
+    try {
+      const adopted = databases.adoptExistingDatabase({
+        projectId: body.projectId,
+        environmentName: body.environmentName,
+        serverId: body.serverId,
+        logicalName: body.logicalName,
+        databaseName: body.databaseName,
+        mode: body.mode ?? 'existing',
+        roleName: body.roleName,
+        password: body.password,
+        ownerId: request.depAuth!.actorId,
+        actorId: request.depAuth!.actorId,
+      });
+      recordAudit(request.depAuth!.actorId, 'database.adopted', 'database', (adopted as { id: string }).id, 'success', {});
+      return reply.code(201).send({ database: adopted });
+    } catch (error) {
+      return reply.code(400).send({
+        error: 'DATABASE_ADOPT_FAILED',
+        message: secrets.redact(error instanceof Error ? error.message : 'Database adoption failed'),
+      });
+    }
   });
 
   // Backups and restores are jobs that the runner on the database host executes (R-15).

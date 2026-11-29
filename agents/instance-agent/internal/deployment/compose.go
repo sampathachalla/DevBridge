@@ -34,6 +34,10 @@ var (
 )
 
 // Service keys that give a container host-level access or reach into other projects.
+// databaseCACertPath is the InfraBridge database CA certificate on every instance. It is the one
+// bind mount allowed outside ./data, and only read-only. Must match planner.ts.
+const databaseCACertPath = "/usr/local/share/infrabridge/postgres-ca.crt"
+
 var forbiddenServiceKeys = []string{
 	"devices", "device_cgroup_rules", "cgroup_parent", "runtime",
 	"build", "security_opt", "sysctls", "volumes_from", "env_file", "extends",
@@ -247,6 +251,7 @@ func validateVolumes(raw interface{}, serviceName, releaseDir string) error {
 	}
 	for _, entry := range volumes {
 		var source, target, volumeType string
+		readOnly := false
 		switch volume := entry.(type) {
 		case string:
 			parts := strings.Split(volume, ":")
@@ -254,7 +259,15 @@ func validateVolumes(raw interface{}, serviceName, releaseDir string) error {
 				return fmt.Errorf("service %q: invalid volume %q", serviceName, volume)
 			}
 			source, target = parts[0], parts[1]
+			if len(parts) >= 3 {
+				for _, option := range strings.Split(parts[2], ",") {
+					if option == "ro" {
+						readOnly = true
+					}
+				}
+			}
 		case map[string]interface{}:
+			readOnly, _ = volume["read_only"].(bool)
 			if _, ok := volume["bind"]; ok {
 				return fmt.Errorf("service %q: bind options are forbidden", serviceName)
 			}
@@ -278,6 +291,10 @@ func validateVolumes(raw interface{}, serviceName, releaseDir string) error {
 			strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~") ||
 			strings.Contains(source, "/")
 		if !isBind {
+			continue
+		}
+		// The InfraBridge database CA certificate (public, root-owned) may be mounted read-only.
+		if source == databaseCACertPath && readOnly && (volumeType == "" || volumeType == "bind") {
 			continue
 		}
 		if source == "" || filepath.IsAbs(source) || filepath.Clean(source) != "data" {

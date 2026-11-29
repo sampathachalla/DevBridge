@@ -278,5 +278,35 @@
     "name": "port-long-no-host-ip",
     "valid": false,
     "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    ports:\n      - target: 8000\n        published: 8501\n"
+  },
+  {
+    "name": "database-ca-read-only",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - /usr/local/share/infrabridge/postgres-ca.crt:/run/infrabridge/postgres-ca.crt:ro\n"
+  },
+  {
+    "name": "database-ca-long-form-read-only",
+    "valid": true,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - type: bind\n        source: /usr/local/share/infrabridge/postgres-ca.crt\n        target: /run/ca.crt\n        read_only: true\n"
+  },
+  {
+    "name": "database-ca-writable",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - /usr/local/share/infrabridge/postgres-ca.crt:/run/infrabridge/postgres-ca.crt\n"
+  },
+  {
+    "name": "database-ca-long-form-writable",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - type: bind\n        source: /usr/local/share/infrabridge/postgres-ca.crt\n        target: /run/ca.crt\n"
+  },
+  {
+    "name": "database-ca-directory-read-only",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - /usr/local/share/infrabridge:/run/infrabridge:ro\n"
+  },
+  {
+    "name": "database-ca-as-tmpfs",
+    "valid": false,
+    "compose": "services:\n  web:\n    image: registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    volumes:\n      - type: tmpfs\n        source: /usr/local/share/infrabridge/postgres-ca.crt\n        target: /run/ca.crt\n        read_only: true\n"
   }
 ]

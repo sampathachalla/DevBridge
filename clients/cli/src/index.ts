@@ -22,10 +22,10 @@ import {
 import {
   isProcessRunning,
   resolveReachableLocalHost,
-  spawnFrpcBackground,
   stopProcessAndCleanup,
   writeFrpcConfig,
 } from './tunnel/frpc-runner.js';
+import { runSupervisor, spawnSupervisor, writeSupervisorSpec } from './tunnel/supervisor.js';
 
 const program = new Command();
 
@@ -249,7 +249,18 @@ program
         hostname: created.session.hostname,
       });
 
-      const pid = spawnFrpcBackground(configPath, logPath);
+      // A supervisor runs frpc and renews the session when its grant expires (see tunnel/supervisor.ts).
+      const specPath = writeSupervisorSpec({
+        serviceId: service.id,
+        hostnameMode: svcConfig.tunnel.hostnameMode,
+        requestedHostname: svcConfig.tunnel.hostname,
+        localHost: resolved.host,
+        localPort: svcConfig.tunnel.localPort,
+        configPath,
+        logPath,
+        created,
+      });
+      const pid = spawnSupervisor(process.argv[1]!, specPath, logPath);
       const entry: LocalTunnelState = {
         sessionId: created.session.id,
         projectName: config.project.name,
@@ -270,6 +281,14 @@ program
       console.log(`  Public URL: ${created.session.publicUrl}`);
     }
     saveActiveTunnels(active);
+  });
+
+program
+  .command('__tunnel-supervise <specPath>', { hidden: true })
+  .description('Internal: keep one tunnel alive (started by connect)')
+  .action(async (specPath: string) => {
+    await runSupervisor(specPath);
+    process.exit(0);
   });
 
 program

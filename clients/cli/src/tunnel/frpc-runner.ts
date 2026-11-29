@@ -15,6 +15,8 @@ export interface FrpcLaunchOptions {
   localHost: string;
   localPort: number;
   hostname: string;
+  /** Write to this path instead of runtime/<sessionId>.toml (a supervised tunnel keeps one path). */
+  configPath?: string;
 }
 
 export function findFrpcBinary(): string {
@@ -33,8 +35,8 @@ export function writeFrpcConfig(opts: FrpcLaunchOptions): { configPath: string; 
   const runtimeDir = join(getStateDir(), 'runtime');
   mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
 
-  const configPath = join(runtimeDir, `${opts.sessionId}.toml`);
-  const logPath = join(runtimeDir, `${opts.sessionId}.log`);
+  const configPath = opts.configPath ?? join(runtimeDir, `${opts.sessionId}.toml`);
+  const logPath = configPath.replace(/\.toml$/, '.log');
 
   const toml = [
     `serverAddr = ${JSON.stringify(opts.gatewayHost)}`,

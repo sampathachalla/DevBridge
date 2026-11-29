@@ -202,6 +202,53 @@ Each decision lists what was chosen, why, and what else was considered.
   - A small HTTP backup service on `10.99.0.1` (rejected: it adds a listener and a token for no gain
     over the queue table).
 
+### R-16: Move the four product databases onto infrabridge-postgres (user decision, 2026-11-28)
+
+- **Context**: Codex's preflight found a separate PostgreSQL container per project:
+  `proscard-postgres` (employeehub-a1-20260816-1640), `visitorkioski-db-1` and `preppros-db`
+  (both on employeehub-a1-20260816-1635; `preppros-db` is published publicly on 5433).
+  EmployeeHub's database is defined in its compose files but was not found running on any of
+  the five hosts. The user said all their data is test data and may be discarded, and that every
+  project must use the one central `infrabridge-postgres`.
+- **Decision**:
+  - **This replaces two rules for these four projects only**: brief §2/§7 ("do not migrate,
+    replace or delete existing databases"; "do not automatically create databases for existing
+    projects") and R-11. The user approved it on 2026-11-28 because the data is disposable.
+    proDetection has no database and is unaffected.
+  - **One database and role per project and environment** on `infrabridge-postgres`, created by
+    the controller's provisioner (`database.mode: managed`). Names: `ib_<project>_<env>`.
+  - **No data is copied.** Each project starts empty and builds its schema with its own tooling:
+
+    | Project | Schema bootstrap | Connection settings |
+    | :--- | :--- | :--- |
+    | EmployeeHub | `database/init.sql` | `DB_HOST=10.99.0.1`, `DB_PORT=5432`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `PGSSLMODE=require`, `NODE_EXTRA_CA_CERTS=<ca.crt>` |
+    | ProsCard | `api/database/init.sql`, then `npm run db:migrate` | the same `DB_*` set plus `PGSSLMODE` and `NODE_EXTRA_CA_CERTS` |
+    | VistorKioski | `npm run migrate` | `DATABASE_URL`, `DATABASE_SSL=verify-full`, `DATABASE_SSL_CA_PATH=<ca.crt>` |
+    | PrepPros | `db/init.sql`, then `node prisma/deploy.mjs` | `DATABASE_URL` with `sslmode=require`, plus `NODE_EXTRA_CA_CERTS=<ca.crt>` |
+
+    node-postgres reads `PGSSLMODE` and verifies the server through `NODE_EXTRA_CA_CERTS`, so
+    EmployeeHub and ProsCard need no code change.
+  - **The central image stays `postgres:16.6-alpine3.20`** (pinned by digest). pgvector is not
+    added: the user decided on 2026-11-28 not to support it. PrepPros's embeddings feature (the
+    `social_post_embeddings` table, the only use of `vector`) was dropped the same day, so its
+    migrations run on the central database.
+  - **Extensions come pre-installed in `template1`**: `pgcrypto`, `citext` and `pg_trgm`. Every new project database inherits them, so the projects'
+    `CREATE EXTENSION IF NOT EXISTS` statements are no-ops and project roles need no extra rights.
+  - **Apps that already run on the database host** (PrepPros API under systemd; the
+    VistorKioski API in its compose project) connect to `10.99.0.1:5432` locally. Their traffic
+    arrives from `10.99.0.1` or a Docker bridge address, so `pg_hba.conf` admits project roles from
+    `10.99.0.1/32` and `172.16.0.0/12` too. Password, TLS and per-database `CONNECT` still apply.
+  - **Owners** (user decision, 2026-11-28): only Claude and Antigravity work on this move,
+    including its live cutover steps 3b and 3c. Claude: EmployeeHub and PrepPros. Antigravity:
+    ProsCard and VistorKioski. Codex and Copilot do not take R-16 tasks.
+  - **Order**: central Postgres up (runbook step 3), then provision, bootstrap, repoint each app
+    and verify it (step 3b), and only then remove the old containers and volumes (step 3c).
+    Step 3c deletes data permanently and needs the user's explicit confirmation of the exact
+    container and volume names at that moment.
+- **Alternatives**: Copying the existing data with `pg_dump` (rejected: the user said it is test
+  data, and copying adds risk with no value). Keeping per-project containers (rejected by the
+  user).
+
 ### R-10: Splitting the product components between Claude and Antigravity
 
 - **Decision**: Split by repository so no two agents share a repo.
@@ -213,6 +260,8 @@ Each decision lists what was chosen, why, and what else was considered.
   migration-heavy work.
 
 ### R-11: Database modes for the product projects
+
+**Status**: Replaced by R-16 for EmployeeHub, ProsCard, VistorKioski and PrepPros.
 
 - **Decision**:
 

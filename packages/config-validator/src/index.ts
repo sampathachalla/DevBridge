@@ -201,21 +201,8 @@ function validateDeploymentSemantics(parsed: unknown): void {
     }
   }
 
-  const restrictedProjects = new Set([
-    'employee-hub',
-    'preppros',
-    'proscard',
-    'visitor-kiosk',
-    'prodetection',
-  ]);
-  const projectName = (root.project?.name ?? '').toLowerCase();
-  if (
-    (deployment.database?.mode === 'managed' ||
-      root.databases?.some((database) => database.mode === 'managed')) &&
-    restrictedProjects.has(projectName)
-  ) {
-    errors.push(`Project "${projectName}" cannot use database.mode: managed during Phase 3`);
-  }
+  // R-16 (2026-11-28): the product projects use managed databases on infrabridge-postgres, so
+  // the earlier Phase 3 rule that rejected database.mode: managed for them no longer applies.
 
   if (errors.length > 0) {
     throw new ConfigValidationError(

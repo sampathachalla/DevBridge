@@ -58,6 +58,8 @@ deployment:
       # Builds made with EXPO_PUBLIC_BACKEND_TARGET=oci read this variable. Set it to the api route's public URL.
       apiUrlEnv: EXPO_PUBLIC_OCI_API_URL
   database:
-    # The database the project uses today. It needs the pgvector extension (Dockerfile target "database").
-    mode: existing
+    # Central infrabridge-postgres (R-16); pgcrypto and pg_trgm come pre-installed. No pgvector:
+    # the embeddings feature was dropped. The connection string is injected as DATABASE_URL
+    # (sslmode=require).
+    mode: managed
     secretRef: DATABASE_URL

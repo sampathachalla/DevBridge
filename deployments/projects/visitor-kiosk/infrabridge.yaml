@@ -33,5 +33,7 @@ deployment:
       build:
         args: { VITE_API_BASE_URL: "${route:api.url}" }
   database:
-    mode: existing
+    # Central infrabridge-postgres (R-16). Also set DATABASE_SSL=verify-full and
+    # DATABASE_SSL_CA_PATH to the InfraBridge CA certificate.
+    mode: managed
     secretRef: DATABASE_URL

@@ -61,13 +61,13 @@ describe('deployment profile validation', () => {
     ).toThrow(/require healthCheck/);
   });
 
-  it('rejects managed databases for the reserved Phase 3 projects', () => {
-    const restricted = config('').replace('name: sample-app', 'name: employee-hub');
+  it('allows managed databases for the product projects (R-16)', () => {
+    const product = config('').replace('name: sample-app', 'name: employee-hub');
     expect(() =>
       parseAndValidateConfig(
-        restricted.replace('  strategy: recreate', '  database:\n    mode: managed\n  strategy: recreate'),
+        product.replace('  strategy: recreate', '  database:\n    mode: managed\n  strategy: recreate'),
       ),
-    ).toThrow(/cannot use database.mode: managed/);
+    ).not.toThrow();
   });
 
   it('allows a private sibling service reference without localhost', () => {

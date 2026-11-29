@@ -9,6 +9,15 @@ ib_ops_password="$(cat /run/secrets/ib_ops_controller_password)"
 
 psql -v ON_ERROR_STOP=1 -X --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   -v provisioner_password="$provisioner_password" -v ib_ops_password="$ib_ops_password" <<'SQL'
+-- Extensions the product projects use, installed once in template1 so every new project
+-- database has them (R-16) and the projects' own CREATE EXTENSION IF NOT EXISTS statements do
+-- nothing. pgvector is not included (user decision, 2026-11-28).
+\connect template1
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS citext;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+\connect postgres
+
 -- Group for every project role; pg_hba.conf admits application hosts only for its members.
 CREATE ROLE ib_project_roles NOLOGIN;
 

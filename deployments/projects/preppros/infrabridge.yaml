@@ -23,7 +23,6 @@ deployment:
         NODE_ENV: production
         AGENT_URL: http://hermes-agent:8642          # private sibling service
         MIGRATE_ON_START: "false"                    # migrations run as the migrate step below
-        SUPABASE_DB_CA_CERT: /app/supabase/supabase-ca.crt
         SUPABASE_BACKUP_BUCKET: preppros-backups
       secrets:
         - DATABASE_URL
@@ -31,8 +30,6 @@ deployment:
         - AGENT_TOOLS_KEY
         - SUPABASE_URL
         - SUPABASE_PUBLISHABLE_KEY
-        - SUPABASE_DB_URL
-        - SUPABASE_SECRET_KEY
         - BRIGHT_DATA_API_KEY
         - YOUTUBE_API_KEY
       migrate: { command: ["node", "prisma/deploy.mjs"] }

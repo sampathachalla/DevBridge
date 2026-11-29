@@ -14,7 +14,7 @@ deployment:
   services:
     api:
       source: { repo: MindPros/ProsCard, path: ., dockerfile: Dockerfile }
-      image: ghcr.io/sampathachalla/proscard-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/sampathachalla/proscard-api@sha256:7d0d09d4606219c1ae6344116a9a70236a52f3505edf6724c7839ba2a4b08a69
       port: 3000
       hostPort: 8200            # deployments/port-registry.yaml
       route: { type: public, path: / }
@@ -22,12 +22,38 @@ deployment:
       env:
         NODE_ENV: production
         PORT: "3000"
+        PUBLIC_WEB_URL: "${route:api.url}"
+        # Credential files are placed once in this project's persistent data directory on the host
+        # and mounted read-only at /app/secrets (the deploy validator allows only ./data mounts).
+        OCI_PRIVATE_KEY_PATH: /app/secrets/oci_private.pem
+        APPLE_WALLET_CERT_PATH: secrets/pass-cert.pem
+        APPLE_WALLET_KEY_PATH: secrets/pass-key.pem
+        APPLE_WALLET_WWDR_PATH: secrets/wwdr.pem
+        GOOGLE_WALLET_SERVICE_ACCOUNT_PATH: secrets/google-wallet.json
+        GOOGLE_APPLICATION_CREDENTIALS: /app/secrets/google-wallet-adc.json
+      # DATABASE_URL and DB_* come from the managed database; the rest are stored secrets.
       secrets:
         - DATABASE_URL
         - SUPABASE_URL
-        - SUPABASE_SERVICE_ROLE_KEY
+        - SUPABASE_SECRET_KEY
+        - OCI_REGION
+        - OCI_NAMESPACE
+        - OCI_BUCKET_NAME
+        - OCI_TENANCY_OCID
+        - OCI_USER_OCID
+        - OCI_FINGERPRINT
+        - OCI_DOWNLOAD_URL_EXPIRES_SECONDS
+        - OCI_UPLOAD_URL_EXPIRES_SECONDS
+        - LLM_API
+        - APPLE_WALLET_PASS_TYPE_ID
+        - APPLE_WALLET_TEAM_ID
+        - GOOGLE_WALLET_ISSUER_ID
+        - GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL
+        - WALLET_LINK_SECRET
+        - BRANDFETCH_CLIENT_ID
       migrate: { command: ["npm", "run", "db:migrate"] }
-      volumes: []
+      volumes:
+        - "./data:/app/secrets:ro"
   clients:
     - name: mobile
       kind: expo

@@ -7,13 +7,13 @@ hostnameMode: persistent
 deployment:
   environments: [staging, production]
   target:
-    instance: employeehub-a1-20260816-1640
-    arch: arm64
+    instance: iithawk-app-vm
+    arch: amd64
   strategy: recreate
   services:
     api:
       source: { repo: EmployeeHub, path: employee_hub_api, dockerfile: Dockerfile }
-      image: ghcr.io/sampathachalla/employee-hub-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/sampathachalla/employee-hub-api@sha256:671a32ba984b79e09e26b203961f152109788b9ada604f2dd0ab8e69a92f34e3
       port: 8050
       hostPort: 8100            # deployments/port-registry.yaml
       route: { type: public, path: / }
@@ -21,11 +21,28 @@ deployment:
       env:
         NODE_ENV: production
         PORT: "8050"
+        # The OCI API key file is placed once in this project's persistent data directory on the
+        # host and mounted read-only (the deploy validator allows only ./data bind mounts).
+        OCI_PRIVATE_KEY_PATH: /run/ib-data/oci_private.pem
+        # The manually deployed API still runs against the same database. Until it is retired,
+        # only it sends notifications; remove these two lines at cutover.
+        NOTIFICATION_SCHEDULER_DISABLED: "true"
+        NOTIFICATION_DELIVERY_DISABLED: "true"
+      # DATABASE_URL and DB_* come from the managed database; the rest are stored secrets.
       secrets:
         - DATABASE_URL
         - SUPABASE_URL
-        - SUPABASE_SERVICE_ROLE_KEY
-      volumes: []
+        - SUPABASE_SECRET_KEY
+        - OCI_REGION
+        - OCI_NAMESPACE
+        - OCI_BUCKET_NAME
+        - OCI_TENANCY_OCID
+        - OCI_USER_OCID
+        - OCI_FINGERPRINT
+        - OCI_DOWNLOAD_URL_EXPIRES_SECONDS
+        - OCI_UPLOAD_URL_EXPIRES_SECONDS
+      volumes:
+        - "./data:/run/ib-data:ro"
   database:
     # Central infrabridge-postgres (R-16); pgcrypto and pg_trgm come pre-installed.
     # The connection string is injected as DATABASE_URL (sslmode=verify-full).

@@ -11,26 +11,73 @@ deployment:
   services:
     api:
       source: { repo: MindPros/VistorKioski, path: api }
-      image: ghcr.io/sampathachalla/visitor-kiosk-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/sampathachalla/visitor-kiosk-api@sha256:bb40fe697d9363ad0df67b128de912cf9781c9a18cca2709bf7817ab383f8795
       port: 4000
       hostPort: 8300            # deployments/port-registry.yaml
       route: { type: public, path: / }
       healthCheck: { path: /health, timeoutSec: 60 }
       env:
-        ALLOWED_ORIGINS: "${route:web.url}"
+        # The Firebase-hosted app stays an allowed origin next to the deployed web service.
+        ALLOWED_ORIGINS: "${route:web.url},https://visitorkiosk-8c616.web.app,https://visitorkiosk-8c616.firebaseapp.com"
         APP_BASE_URL: "${route:web.url}"
         API_BASE_URL: "${route:api.url}"
         DATABASE_SSL: "verify-full"
         DATABASE_SSL_CA_PATH: "/run/infrabridge/postgres-ca.crt"
-      # DATABASE_URL (and DB_*) come from the managed database, not from a stored secret.
-      secrets: [DATABASE_URL, JWT_SECRET, SECRETS_ENCRYPTION_KEY, FIREBASE_PROJECT_ID]
+        # Wallet credential files are placed once in this project's persistent data directory on
+        # the host and mounted read-only (the deploy validator allows only ./data bind mounts).
+        APPLE_WALLET_CERT_PATH: /run/secrets/wallet/cert.pem
+        APPLE_WALLET_KEY_PATH: /run/secrets/wallet/key.pem
+        APPLE_WALLET_WWDR_PATH: /run/secrets/wallet/wwdr.pem
+        GOOGLE_WALLET_SERVICE_ACCOUNT_PATH: /run/secrets/wallet/google-wallet.json
+        GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/wallet/google-wallet-adc.json
+        # The manually deployed API still runs against the same database. Until it is retired,
+        # only it sends notifications; remove this line at cutover.
+        NOTIFICATION_WORKER_ENABLED: "false"
+      # DATABASE_URL and DB_* come from the managed database; the rest are stored secrets.
+      secrets:
+        - DATABASE_URL
+        - APPLE_WALLET_PASS_TYPE_ID
+        - APPLE_WALLET_TEAM_ID
+        - DEEPGRAM_API_KEY
+        - DEEPGRAM_TTS_MODEL
+        - FIREBASE_PROJECT_ID
+        - GOOGLE_WALLET_ISSUER_ID
+        - GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL
+        - JWT_SECRET
+        - OPENAI_API_KEY
+        - OPENAI_INTENT_MODEL
+        - SLACK_APP_TOKEN
+        - SLACK_BOT_TOKEN
+        - SLACK_CLIENT_ID
+        - SLACK_CLIENT_SECRET
+        - SLACK_SIGNING_SECRET
+        - SUPABASE_SERVICE_ROLE_KEY
+        - SUPABASE_URL
+        - TWILIO_ACCOUNT_SID
+        - TWILIO_AUTH_TOKEN
+        - TWILIO_INBOUND_SMS_URL
+        - TWILIO_MESSAGING_SERVICE_SID
+        - TWILIO_SMS_FROM
+        - TWILIO_WHATSAPP_FROM
+        - VISITOR_PHOTO_BUCKET
+        - VISIT_PII_RETENTION_DAYS
+        - WHATSAPP_ACCESS_TOKEN
+        - WHATSAPP_API_VERSION
+        - WHATSAPP_PHONE_NUMBER_ID
+        - WHATSAPP_REAL_BUSSINESS_TOKEN
+        - WHATSAPP_REAL_PHONE_NUMBER_ID
+        - WHATSAPP_TEST_TEMPLATE_NAME
+        - WHATSAPP_VISITOR_TEMPLATE_LANGUAGE
+        - WHATSAPP_VISITOR_TEMPLATE_NAME
+        - WHATSAPP_WABA_ID
+        - SECRETS_ENCRYPTION_KEY
       migrate: { command: ["npm", "run", "migrate"] }
-      # The deploy validator allows this one bind mount outside ./data, read-only only.
       volumes:
         - "/usr/local/share/infrabridge/postgres-ca.crt:/run/infrabridge/postgres-ca.crt:ro"
+        - "./data:/run/secrets/wallet:ro"
     web:
       source: { repo: MindPros/VistorKioski, path: app }
-      image: ghcr.io/sampathachalla/visitor-kiosk-web@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/sampathachalla/visitor-kiosk-web@sha256:162fc707d2b3cf58a6e738727e03ec253df38f539a55c11a7501db7c03b2539c
       port: 8080
       hostPort: 8301            # deployments/port-registry.yaml
       route: { type: public, path: / }

@@ -112,7 +112,8 @@ export function syncLocalDatabase(configPath: string): void {
 
   const roleExists = psqlExec('postgres', `SELECT 1 FROM pg_roles WHERE rolname = '${roleName}';`);
   if (!roleExists) {
-    psqlExec('postgres', `CREATE ROLE "${roleName}" LOGIN PASSWORD '${PG_PASSWORD}';`);
+    // The password comes from INFRABRIDGE_LOCAL_PG_PASSWORD, so quote it as an SQL literal.
+    psqlExec('postgres', `CREATE ROLE "${roleName}" LOGIN PASSWORD '${PG_PASSWORD.replace(/'/g, "''")}';`);
   }
 
   const dbExists = psqlExec('postgres', `SELECT 1 FROM pg_database WHERE datname = '${dbName}';`);

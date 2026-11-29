@@ -1,9 +1,18 @@
 name: Deploy via InfraBridge
 
+# Validates the InfraBridge configs on every push and pull request to main.
+# The deploy step runs only when started by hand (Actions > Run workflow): the controller cannot yet
+# deploy a `deployment.services` manifest (it needs composeYaml and healthCheck), see the
+# DevBridge handoff log.
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   deploy:
@@ -11,13 +20,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # @infrabridge/cli is not published to npm, so `npx @infrabridge/cli` would fail (or run
+      # whatever package someone else publishes under that name). Build it from DevBridge instead.
+      # For a private DevBridge repository, set the INFRABRIDGE_REPO_TOKEN secret (read-only access).
+      - uses: actions/checkout@v4
+        with:
+          repository: sampathachalla/DevBridge
+          ref: ${{ vars.INFRABRIDGE_DEVBRIDGE_REF || 'feature/universal_deployment' }}
+          token: ${{ secrets.INFRABRIDGE_REPO_TOKEN || github.token }}
+          path: .infrabridge/devbridge
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the InfraBridge CLI
+        working-directory: .infrabridge/devbridge
+        run: |
+          npm ci --ignore-scripts
+          npm run build -w @infrabridge/shared-types
+          npm run build -w @infrabridge/config-validator
+          npm run build -w @infrabridge/cli
+          echo "INFRABRIDGE_CLI=$PWD/clients/cli/dist/index.js" >> "$GITHUB_ENV"
+
       - name: Validate InfraBridge configs
         run: |
-          npx @infrabridge/cli validate -f infrabridge.yaml
-          npx @infrabridge/cli validate -f infrabridge.deploy.yaml
+          node "$INFRABRIDGE_CLI" validate -f infrabridge.yaml
+          node "$INFRABRIDGE_CLI" validate -f infrabridge.deploy.yaml
 
       - name: Deploy to production via DevBridge Controller
+        if: github.event_name == 'workflow_dispatch'
         env:
           INFRABRIDGE_CONTROLLER_URL: ${{ secrets.INFRABRIDGE_CONTROLLER_URL }}
           INFRABRIDGE_DEPLOY_TOKEN: ${{ secrets.INFRABRIDGE_DEPLOY_TOKEN }}
-        run: npx @infrabridge/cli deploy production -f infrabridge.deploy.yaml
+        run: node "$INFRABRIDGE_CLI" deploy production -f infrabridge.deploy.yaml

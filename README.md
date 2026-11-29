@@ -300,4 +300,6 @@ cp ~/Desktop/MindPros/DevBridge/templates/project-kit/github-workflow-deploy.yml
    infrabridge validate -f infrabridge.deploy.yaml
    infrabridge deploy production -f infrabridge.deploy.yaml
    ```
-   Set `INFRABRIDGE_CONTROLLER_URL` and `INFRABRIDGE_DEPLOY_TOKEN` in the repository's GitHub Actions secrets for automatic deployment on push to `main`.
+   Set `INFRABRIDGE_CONTROLLER_URL` and `INFRABRIDGE_DEPLOY_TOKEN` in the repository's GitHub Actions secrets. The workflow validates on every push and pull request to `main` and deploys only when run by hand.
+
+   Status: controller deploys of `deployment.services` manifests are not implemented yet (the CLI reads only the map form of `deployment.environments`, and the controller needs a compose file). See `docs/phase3/handoff-log.md`.

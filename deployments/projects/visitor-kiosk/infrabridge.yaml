@@ -20,12 +20,11 @@ deployment:
         ALLOWED_ORIGINS: "${route:web.url}"
         APP_BASE_URL: "${route:web.url}"
         API_BASE_URL: "${route:api.url}"
-        DATABASE_SSL: "verify-full"
-        DATABASE_SSL_CA_PATH: "/run/infrabridge/postgres-ca.crt"
       secrets: [DATABASE_URL, JWT_SECRET, SECRETS_ENCRYPTION_KEY, FIREBASE_PROJECT_ID]
       migrate: { command: ["npm", "run", "migrate"] }
-      volumes:
-        - "/usr/local/share/infrabridge/postgres-ca.crt:/run/infrabridge/postgres-ca.crt:ro"
+      # No CA bind mount here: the deploy validator only allows ./data bind mounts. DATABASE_SSL and
+      # DATABASE_SSL_CA_PATH are added once the controller can deliver the InfraBridge CA (handoff log).
+      volumes: []
     web:
       source: { repo: MindPros/VistorKioski, path: app }
       image: ghcr.io/sampathachalla/visitor-kiosk-web@sha256:0000000000000000000000000000000000000000000000000000000000000000

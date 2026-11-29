@@ -284,6 +284,8 @@ npm test
 
 To onboard any new project to InfraBridge tunneling, centralized PostgreSQL, and universal deployment without modifying DevBridge code, copy the starter files from [`templates/project-kit/`](templates/project-kit/README.md):
 
+> **Step-by-step runbook:** [`docs/deployment/onboarding.md`](docs/deployment/onboarding.md) covers the one-time setup this summary leaves out: storing secrets, credential files, preparing a host (deploy helper, `deploymentEnabled`, registry login), building and pinning images, deploy tokens, cutover and troubleshooting.
+
 ```bash
 cp -r ~/Desktop/MindPros/DevBridge/templates/project-kit/infrabridge*.yaml ./
 mkdir -p .github/workflows

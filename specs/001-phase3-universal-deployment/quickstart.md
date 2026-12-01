@@ -28,12 +28,35 @@ Expected: all five pass. Every container component also builds with
 
 ## 2. Network and database (Codex: gates G1 and G2)
 
-Follow runbook steps 2, 2v, 3 and 3v. Expected evidence:
+Follow runbook steps 2, 2v, 3 and 3v, then run the operator-approved scripts defined in
+[contracts/database-acceptance.md](./contracts/database-acceptance.md):
+
+```bash
+tests/acceptance/test-C.sh
+tests/acceptance/test-D.sh
+```
+
+Do not run these scripts without the required live-gate approval and out-of-band environment
+variables. Expected evidence:
 - `wg show` lists 3 peers with recent handshakes.
 - Peer-to-peer ping fails.
 - A public scan shows 5432 closed.
 - `ib_synth_a` cannot read `ib_synth_b`.
 - The backup's SHA-256 matches, and the restore database has the same row counts.
+- Test D records successful TLS connections from each approved host and a temporary container on
+  that host, without printing a connection string or password.
+
+Before the live run, install the repository-owned helpers using the exact backup/rollback procedure
+in `contracts/instance-runbook.md`:
+
+```text
+scripts/phase3/db-acceptance-helper.sh      → central database host
+scripts/phase3/db-connectivity-helper.sh    → approved application hosts
+```
+
+Local completion requires the focused deployment-controller tests, controller typecheck/build,
+shell helper tests and `bash -n` for every acceptance script. Live completion additionally requires
+`docs/phase3/evidence/test-C.md` and `test-D.md`; absent evidence means `not verified`.
 
 ## 3. Synthetic deployment through the CLI (Codex: gate G3)
 

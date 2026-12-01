@@ -60,8 +60,12 @@ run_backup() {
     cp -p "$out" "${out}.sha256" "${dir}/weekly/"
   fi
   # Retention (R-09): 7 daily and 4 weekly per database.
-  ls -1t "${dir}/${db}"-*.dump 2>/dev/null | tail -n +8 | while read -r old; do rm -f "$old" "${old}.sha256"; done
-  ls -1t "${dir}/weekly/${db}"-*.dump 2>/dev/null | tail -n +5 | while read -r old; do rm -f "$old" "${old}.sha256"; done
+  find "$dir" -maxdepth 1 -type f -name "${db}-*.dump" -printf '%T@ %p\n' |
+    sort -rn | tail -n +8 | cut -d' ' -f2- |
+    while read -r old; do rm -f "$old" "${old}.sha256"; done
+  find "${dir}/weekly" -maxdepth 1 -type f -name "${db}-*.dump" -printf '%T@ %p\n' |
+    sort -rn | tail -n +5 | cut -d' ' -f2- |
+    while read -r old; do rm -f "$old" "${old}.sha256"; done
   psql_db ib_ops -v id="$id" -v path="$out" -v sha="$sha" -v size="$size" <<'SQL'
 UPDATE backup_jobs
    SET status = 'succeeded', path = :'path', checksum_sha256 = :'sha', size_bytes = :'size', finished_at = now()

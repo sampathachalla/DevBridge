@@ -5,6 +5,37 @@ import { Client } from 'pg';
 import type { SecretsManager } from '../secrets/secrets-manager.js';
 
 const SAFE_IDENT = /^ib_[a-z0-9_]{1,40}$/;
+const SOURCE_COMPONENT = /^[a-z0-9_-]+$/i;
+const MAX_IDENTIFIER_LENGTH = 43;
+const HASH_LENGTH = 8;
+
+export class DatabaseValidationError extends Error {
+  constructor(readonly field: string, message: string) {
+    super(`${field} ${message}`);
+    this.name = 'DatabaseValidationError';
+  }
+}
+
+export class DatabaseNotFoundError extends Error {}
+export class DatabaseInUseError extends Error {}
+export class DatabaseCleanupError extends Error {}
+
+export function normalizeDatabaseComponent(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value || !SOURCE_COMPONENT.test(value)) {
+    throw new DatabaseValidationError(field, 'must contain only letters, digits, hyphens, or underscores');
+  }
+  return value.toLowerCase().replace(/-/g, '_');
+}
+
+export function deriveSqlIdentifier(candidate: string): string {
+  if (SAFE_IDENT.test(candidate)) return candidate;
+  if (!candidate.startsWith('ib_') || !/^ib_[a-z0-9_]+$/.test(candidate)) {
+    throw new DatabaseValidationError('databaseName', 'must produce an identifier matching ^ib_[a-z0-9_]{1,40}$');
+  }
+  const hash = createHash('sha256').update(candidate).digest('hex').slice(0, HASH_LENGTH);
+  const prefix = candidate.slice(0, MAX_IDENTIFIER_LENGTH - HASH_LENGTH - 1).replace(/_+$/, '');
+  return validateSqlIdentifier(`${prefix}_${hash}`);
+}
 
 export function validateSqlIdentifier(name: string): string {
   const normalized = name.toLowerCase().replace(/-/g, '_');
@@ -12,6 +43,13 @@ export function validateSqlIdentifier(name: string): string {
     throw new Error('Database identifiers must match ^ib_[a-z0-9_]{1,40}$');
   }
   return normalized;
+}
+
+export function validateDirectSqlIdentifier(name: unknown, field: string): string {
+  if (typeof name !== 'string' || !SAFE_IDENT.test(name)) {
+    throw new DatabaseValidationError(field, 'must match ^ib_[a-z0-9_]{1,40}$');
+  }
+  return name;
 }
 
 export interface DatabaseProvider {
@@ -29,6 +67,11 @@ export interface DatabaseProvider {
     databaseName: string;
     roleName: string;
     password: string;
+  }): Promise<void>;
+  cleanup(params: {
+    adminConnectionString: string;
+    databaseName: string;
+    roleName: string;
   }): Promise<void>;
 }
 
@@ -115,6 +158,30 @@ export class PostgresProvider implements DatabaseProvider {
       }
     }
   }
+
+  async cleanup(params: {
+    adminConnectionString: string;
+    databaseName: string;
+    roleName: string;
+  }): Promise<void> {
+    const databaseName = validateDirectSqlIdentifier(params.databaseName, 'databaseName');
+    const roleName = validateDirectSqlIdentifier(params.roleName, 'roleName');
+    const client = this.createClient(params.adminConnectionString);
+    let connected = false;
+    try {
+      await client.connect();
+      connected = true;
+      const statements = await client.query(
+        `SELECT format('DROP DATABASE IF EXISTS %I', $1::text) AS drop_database,
+                format('DROP ROLE IF EXISTS %I', $2::text) AS drop_role`,
+        [databaseName, roleName],
+      );
+      await client.query(String(statements.rows[0]?.drop_database));
+      await client.query(String(statements.rows[0]?.drop_role));
+    } finally {
+      if (connected) await client.end();
+    }
+  }
 }
 
 export class DatabaseManager {
@@ -131,6 +198,66 @@ export class DatabaseManager {
 
   registerProvider(provider: DatabaseProvider): void {
     this.providers.set(provider.engine, provider);
+  }
+
+  async cleanupSyntheticDatabase(id: string): Promise<void> {
+    const database = this.db.prepare(
+      `SELECT d.id, d.project_id, d.environment_name, d.database_name, d.mode,
+              s.engine, s.admin_secret_id
+         FROM managed_databases d JOIN database_servers s ON s.id = d.server_id
+        WHERE d.id = ?`,
+    ).get(id) as {
+      id: string; project_id: string; environment_name: string; database_name: string;
+      mode: string; engine: string; admin_secret_id: string | null;
+    } | undefined;
+    if (!database) throw new DatabaseNotFoundError('Database not found');
+    if (database.mode !== 'managed' || !/^ib_synth_[a-z0-9_]+$/.test(database.database_name)) {
+      throw new DatabaseValidationError('databaseName', 'must match ^ib_synth_[a-z0-9_]+$');
+    }
+    const roles = this.db.prepare(
+      `SELECT r.role_name, r.secret_id, s.category, s.project_id, s.environment_name
+         FROM database_roles r LEFT JOIN secrets s ON s.id = r.secret_id
+        WHERE r.database_id = ? AND r.role_type = 'runtime'`,
+    ).all(id) as Array<{
+      role_name: string; secret_id: string | null; category: string | null;
+      project_id: string | null; environment_name: string | null;
+    }>;
+    const runtime = roles[0];
+    const secretRefCount = runtime?.secret_id
+      ? (this.db.prepare(`SELECT COUNT(*) AS count FROM database_roles WHERE secret_id = ?`).get(runtime.secret_id) as { count: number }).count
+      : 0;
+    if (roles.length !== 1 || !runtime?.secret_id || runtime.category !== 'database_connection_string' ||
+        runtime.project_id !== database.project_id || runtime.environment_name !== database.environment_name ||
+        secretRefCount !== 1 || !/^ib_synth_[a-z0-9_]+$/.test(runtime.role_name)) {
+      throw new DatabaseValidationError('databaseId', 'does not own exactly one synthetic runtime role and secret');
+    }
+    const active = this.db.prepare(
+      `SELECT 1 FROM deployments
+        WHERE project_id = ? AND environment_name = ?
+          AND status NOT IN ('succeeded','failed','rolled_back','cancelled') LIMIT 1`,
+    ).get(database.project_id, database.environment_name);
+    const activeRelease = this.db.prepare(
+      `SELECT 1 FROM releases WHERE project_id = ? AND environment_name = ? AND status = 'active' LIMIT 1`,
+    ).get(database.project_id, database.environment_name);
+    if (active || activeRelease) throw new DatabaseInUseError('Database is referenced by an active deployment or release');
+    if (!database.admin_secret_id) throw new DatabaseCleanupError('Database server has no provisioner credential configured');
+    const adminConnectionString = this.secrets.resolveSecretValueById(database.admin_secret_id);
+    if (!adminConnectionString) throw new DatabaseCleanupError('Database provisioner credential was not found');
+    const provider = this.providers.get(database.engine);
+    if (!provider) throw new DatabaseCleanupError(`Unsupported database engine: ${database.engine}`);
+    try {
+      await provider.cleanup({
+        adminConnectionString,
+        databaseName: database.database_name,
+        roleName: runtime.role_name,
+      });
+    } catch (error) {
+      throw new DatabaseCleanupError(error instanceof Error ? error.message : 'Provider cleanup failed');
+    }
+    this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM managed_databases WHERE id = ?`).run(id);
+      this.db.prepare(`DELETE FROM secrets WHERE id = ?`).run(runtime.secret_id);
+    }).immediate();
   }
 
   registerServer(params: {
@@ -193,11 +320,12 @@ export class DatabaseManager {
     if (!provider) throw new Error(`Unsupported database engine: ${server.engine}`);
     if (!server.admin_secret_id) throw new Error('Database server has no provisioner credential configured');
 
-    const dbName = validateSqlIdentifier(
-      `ib_${params.baseDatabaseName}_${params.environmentName}`,
-    );
+    const baseDatabaseName = normalizeDatabaseComponent(params.baseDatabaseName, 'databaseName');
+    const environmentName = normalizeDatabaseComponent(params.environmentName, 'environmentName');
+    normalizeDatabaseComponent(params.logicalName, 'logicalName');
+    const dbName = deriveSqlIdentifier(`ib_${baseDatabaseName}_${environmentName}`);
     const roleSuffix = createHash('sha256').update(dbName).digest('hex').slice(0, 8);
-    const roleName = validateSqlIdentifier(`ib_${dbName.slice(3, 30)}_${roleSuffix}_app`);
+    const roleName = deriveSqlIdentifier(`ib_${dbName.slice(3, 30)}_${roleSuffix}_app`);
     const adminConnectionString = this.secrets.resolveSecretValueById(server.admin_secret_id);
     if (!adminConnectionString) throw new Error('Database provisioner credential was not found');
 
@@ -326,7 +454,7 @@ export class DatabaseManager {
     ownerId?: string;
     actorId?: string;
   }) {
-    const dbName = validateSqlIdentifier(params.databaseName);
+    const dbName = validateDirectSqlIdentifier(params.databaseName, 'databaseName');
     const existing = this.db
       .prepare(
         `SELECT * FROM managed_databases WHERE project_id = ? AND environment_name = ? AND logical_name = ? LIMIT 1`,
@@ -348,7 +476,7 @@ export class DatabaseManager {
     const now = new Date().toISOString();
     let runtime: { roleName: string; secretId: string } | undefined;
     if (params.roleName && params.password) {
-      const roleName = validateSqlIdentifier(params.roleName);
+      const roleName = validateDirectSqlIdentifier(params.roleName, 'roleName');
       const provider = this.providers.get(server.engine);
       if (!provider) throw new Error(`Unsupported database engine: ${server.engine}`);
       const secret = this.secrets.upsertSecret({

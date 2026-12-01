@@ -173,7 +173,7 @@ original.
 - [ ] T039 [US2] [Copilot] In `services/deployment-controller/src/api/routes.ts`, implement `POST /api/v1/network-peers` for registering public keys. Reject any value that looks like a private key.
 - [ ] T040 [US2] [Copilot] Add `resolveForDeployment(projectId, environment)` and `redact(text)` to `services/deployment-controller/src/secrets/secrets-manager.ts`. Releases store only secret `{id, version}`, following decision R-06.
 - [ ] T041 [P] [US2] [Copilot] Update `docs/phase3/wireguard-setup.md`, and create `docs/phase3/postgres-operations.md`. Cover setup, rollback, capacity sizing, and the backup and retention policy. Document off-instance backup storage (OCI Object Storage) as **not configured, pending approval**.
-- [ ] T042 [P] [US2] [Copilot] Write the acceptance scripts for Tests C and D as `tests/acceptance/test-C.sh` and `tests/acceptance/test-D.sh`.
+- [ ] T042 [P] [US2] [Copilot] Preserve the original Test C/Test D requirement in `tests/acceptance/README.md` and implement it through the detailed remediation tasks T081–T084 below; do not add a second combined script or run either live workflow automatically.
 - [ ] T043 [US2] [Codex] **Live, Gate G1. Runbook steps 2 and 2v.** Bring up WireGuard: the hub on `employeehub-a1-20260816-1635`, and peers `.11` `iithawk-app-vm`, `.12` `groxiepilot-app-vm`, `.13` `employeehub-a1-20260816-1640`, and `.2` `cloud-tunnel-gateway`. Restrict UDP 51820 in the cloud security lists. Verify isolation and that the routes are unchanged. Write `docs/phase3/evidence/02-wireguard-<host>.md`.
 - [ ] T044 [US2] [Codex] **Live, Gate G2. Runbook steps 3 and 3v.** Deploy `infrabridge-postgres`, generate the admin credentials straight into the Secrets Manager, and run Test C (provisioning and isolation with `ib_synth_a` and `ib_synth_b`), a public port scan of 5432, and a backup checksum check plus an isolated restore. Write `docs/phase3/evidence/03-postgres.md` and `test-C.md`.
 - [ ] T045 [US2] [Codex] **Live, Gate G4.** Run Test D (database connections from a host and from a container on each app VM) and Test F (secret injection plus a redaction check). Then run Test G (migration, then `infrabridge rollback production`, with the volume data kept). Write `docs/phase3/evidence/test-D.md`, `test-F.md` and `test-G.md`.
@@ -335,3 +335,177 @@ After G0:          Copilot T015–T029 and T033–T042 | Claude T049 (+T050–T0
 
 Phase 3 is complete only when T031, T032, T044 and T045 have recorded evidence of running
 applications, central database provisioning, private connectivity and rollback.
+
+---
+
+## Phase 8: User Story 2 remediation — deterministic names and repeatable database acceptance (P1)
+
+**Goal**: Generated PostgreSQL identifiers are deterministic and bounded without changing any
+currently valid name, unsupported inputs fail before side effects, and Tests C and D exist as
+repeatable, safe, operator-invoked scripts.
+
+**Independent Test**: Locally, focused database-manager and route tests prove compatibility,
+determinism, collision resistance and pre-side-effect rejection. With explicit live-gate approval,
+Test C proves provisioning/isolation/backup/restore and Test D proves TLS connectivity from each
+approved host and a temporary container.
+
+### Foundational safety and test-first coverage
+
+- [X] T076 [P] [US2] Add failing unit cases in `services/deployment-controller/tests/db-provisioning.test.ts` for the exact rules: valid generated names remain unchanged; generated identifiers fit PostgreSQL's 63-byte limit and InfraBridge's stricter `^ib_[a-z0-9_]{1,40}$` contract; identical inputs are stable; long names sharing a prefix produce different hash suffixes; empty or unsupported components are rejected before provider provisioning.
+- [X] T077 [P] [US2] Add failing API cases in `services/deployment-controller/tests/deployment.test.ts` proving invalid project, environment, logical and requested database-name fields return `400 VALIDATION_ERROR` with the field and accepted format before any managed-database row or encrypted secret is created.
+
+### Identifier implementation
+
+- [X] T078 [US2] Implement one pure normalization and deterministic derivation helper in `services/deployment-controller/src/databases/database-manager.ts`; preserve every already-valid candidate byte-for-byte, otherwise build `<readable-prefix>_<stable-sha256-suffix>`, and never use randomness for database or role names.
+- [X] T079 [US2] Apply the helper to generated database and runtime-role names in `services/deployment-controller/src/databases/database-manager.ts`, while continuing to validate rather than rename directly adopted/external database and role names.
+- [X] T080 [US2] Add field-specific preflight validation and sanitized `400 VALIDATION_ERROR` mapping for database provisioning/adoption requests in `services/deployment-controller/src/api/routes.ts`, ensuring validation completes before secrets, SQLite records or PostgreSQL objects are created.
+
+### Repeatable acceptance scripts
+
+- [X] T081 [P] [US2] Implement `tests/acceptance/test-C.sh` to provision `ib_synth_a` and `ib_synth_b`, verify idempotency and cross-database denial, confirm public TCP 5432 is closed, queue and bound-poll a backup, verify its SHA-256, restore only to a fresh `ib_synth_restore_*` database, compare marker row counts, and clean up only recorded synthetic resource IDs.
+- [X] T082 [P] [US2] Implement `tests/acceptance/test-D.sh` to read the approved instance list from environment/config, run a TLS-verified read-only query from each application host and a temporary PostgreSQL client container, prove non-TLS and unauthorized-context connections fail, and remove only its own temporary files and containers.
+- [X] T083 [P] [US2] Document all required environment variables, prerequisites, bounded timeouts, sanitized output, explicit live approval and recovery-safe cleanup for Tests C and D in `tests/acceptance/README.md`; forbid secrets in arguments, shell tracing, output and evidence.
+- [X] T084 [US2] Review `tests/acceptance/test-C.sh` and `tests/acceptance/test-D.sh` against `specs/001-phase3-universal-deployment/contracts/database-acceptance.md`, run only non-live syntax/static checks explicitly requested by the user, and record every unrun live assertion as `not run`.
+
+### Gated live evidence and delivery
+
+- [X] T085 [US2] With explicit Gate G2 approval and credentials supplied out of band, run `tests/acceptance/test-C.sh` and write sanitized commands, timestamps, resource IDs, checksums and PASS/FAIL results to `docs/phase3/evidence/test-C.md`; stop on any cleanup or isolation failure.
+- [X] T086 [US2] After T085 and with explicit Gate G4 approval, run `tests/acceptance/test-D.sh` and write per-instance host/container connectivity and negative-check results to `docs/phase3/evidence/test-D.md`, without recording connection strings, tokens or passwords.
+- [X] T087 [P] Update `docs/phase3/traceability-matrix.md`, `docs/integration/database-management-api.md` and `CHANGELOG.md` to map R-17/R-18, FR-003/FR-004 and Tests C/D to T076–T086, describing only behavior backed by code or recorded evidence.
+- [ ] T088 Before any commit or push, create a new `codex/postgres-identifier-acceptance` branch from the current reviewed commit, confirm `git diff --check`, commit only the remediation files, and push that new branch only with explicit user approval; never push these changes directly to `feature/universal_deployment` or `main`.
+
+**Checkpoint**: Identifier behavior is backward-compatible and bounded; invalid inputs fail before
+side effects; both acceptance scripts are implementation-ready and remain unexecuted until their
+respective live gates are explicitly approved.
+
+### Remediation dependencies
+
+```text
+T076 ─┐
+      ├─▶ T078 ─▶ T079 ─▶ T080 ─┐
+T077 ─┘                           ├─▶ T084
+T081 ─────────────────────────────┤
+T082 ─────────────────────────────┤
+T083 ─────────────────────────────┘
+
+T084 ─▶ T085 ─▶ T086 ─▶ T087 ─▶ T088
+```
+
+- T076 and T077 can run in parallel because they edit different test files.
+- T081, T082 and T083 can run in parallel after the acceptance contract is reviewed because they
+  edit different files and do not require the identifier implementation.
+- T085 and T086 are never parallel: Test D uses the synthetic database proven by Test C and each
+  requires separate explicit live approval.
+- T087 may begin for code-backed behavior after T084, but evidence-backed claims wait for T086.
+
+### Parallel execution example
+
+```text
+Task A: T076 database identifier unit cases
+Task B: T077 database API validation cases
+Task C: T081 Test C script
+Task D: T082 Test D script
+Task E: T083 acceptance README
+```
+
+### Remediation implementation strategy
+
+1. **MVP**: T076–T080. This independently fixes deterministic identifier handling and clear input
+   rejection without touching live infrastructure.
+2. **Acceptance tooling**: T081–T084. This adds repeatable scripts and documentation but deliberately
+   does not execute them.
+3. **Live evidence**: T085–T086 only after separate user approvals.
+4. **Delivery**: T087–T088 after review; any push goes only to the new remediation branch.
+
+---
+
+## Phase 9: User Story 2 completion — repository-owned acceptance helpers (P1)
+
+**Goal**: Remove the nonexistent external-helper prerequisites, make Test C and Test D runnable
+from repository-owned code, clean synthetic resources consistently, and obtain real local/live
+evidence before declaring the PostgreSQL acceptance workflow complete.
+
+**Independent Test**: Focused controller tests prove synthetic cleanup cannot target production and
+preserves metadata on provider failure. Shell tests prove both helpers reject unsafe names, hosts,
+files and cleanup targets. After explicit approval, Test C passes and cleans up; then Test D passes
+from every approved host and container with negative checks.
+
+### Tests first
+
+- [X] T089 [P] [US2] Add provider/manager tests in `services/deployment-controller/tests/db-provisioning.test.ts` for synthetic deletion ordering, exact `^ib_synth_[a-z0-9_]+$` enforcement, runtime role/secret ownership, active-reference rejection, provider-failure metadata preservation and successful metadata cleanup.
+- [X] T090 [P] [US2] Add route tests in `services/deployment-controller/tests/deployment.test.ts` for `DELETE /api/v1/databases/:id`: `204` synthetic success, `400 VALIDATION_ERROR` non-synthetic refusal, `409 DATABASE_IN_USE`, `404 NOT_FOUND`, `502 DATABASE_CLEANUP_FAILED`, scope enforcement and no secret value in responses/logs.
+- [X] T091 [P] [US2] Create non-live shell tests in `tests/acceptance/test-database-helpers.sh` using fake `docker`, `psql`, `ssh` and checksum commands to prove both helpers reject non-synthetic names, unsafe inventory entries, wrong file modes, path escapes, unapproved hosts and cleanup outside their recorded run prefix.
+
+### Synthetic cleanup implementation
+
+- [X] T092 [US2] Extend `DatabaseProvider` and `DatabaseManager` in `services/deployment-controller/src/databases/database-manager.ts` with synthetic-only cleanup: require exact managed database/role/secret ownership, reject active references, drop the PostgreSQL database before its dedicated role, and delete controller role/database/secret metadata only after provider success.
+- [X] T093 [US2] Implement authenticated `DELETE /api/v1/databases/:id` in `services/deployment-controller/src/api/routes.ts` with the exact status/error contract from `specs/001-phase3-universal-deployment/contracts/database-acceptance.md`, audit events containing IDs only, and no general production-database deletion path.
+
+### Repository-owned helpers
+
+- [X] T094 [P] [US2] Implement `scripts/phase3/db-acceptance-helper.sh` with fixed `prepare-and-assert-isolation`, `verify-backup`, `wait-and-verify-restore`, `rotate-synthetic-password` and `cleanup-restore` subcommands; reuse the protected `infrabridge-postgres` admin-secret pattern from `scripts/phase3/db-backup.sh`, validate real backup paths and accept passwords only on stdin.
+- [X] T095 [P] [US2] Implement `scripts/phase3/db-connectivity-helper.sh` with fixed `host`, `container`, `reject-no-tls`, `reject-unauthorized` and `cleanup` subcommands; accept only mode-`0600` settings for `db.infrabridge.internal:5432`, `sslmode=verify-full` and `ib_synth_*`, use a uniquely prefixed temporary container, and remove only resources recorded for its run.
+- [X] T096 [US2] Create `scripts/phase3/install-acceptance-helpers.sh` to back up destinations, verify the expected database/application hostname allowlist, install root-owned mode-`0755` helpers, record exact rollback state under `/var/backups/infrabridge/<timestamp>/`, and support `--rollback` without installing services, timers or listeners.
+
+### Wrapper integration
+
+- [X] T097 [US2] Replace `INFRABRIDGE_DB_ACCEPTANCE_HELPER` delegation in `tests/acceptance/test-C.sh` with the repository database helper invoked over a protected database-host SSH target; generate ephemeral synthetic credentials through stdin, call controller synthetic DELETE by recorded ID during cleanup, and fail if controller or PostgreSQL cleanup is incomplete.
+- [X] T098 [US2] Replace `INFRABRIDGE_CONNECTIVITY_HELPER` delegation in `tests/acceptance/test-D.sh` with approved-instance inventory entries and the repository connectivity helper invoked over SSH; stage settings through stdin into mode-`0600` temporary files, run host/container/negative checks, and always invoke recorded-prefix cleanup.
+- [X] T099 [P] [US2] Update `tests/acceptance/README.md`, `docs/integration/database-management-api.md` and `specs/001-phase3-universal-deployment/contracts/instance-runbook.md` with exact helper installation, protected inventory formats, required variables, stop conditions and rollback commands; label all unexecuted live assertions `not run`.
+
+### Local validation checkpoint
+
+- [X] T100 [US2] Run the permitted targeted tests for `services/deployment-controller/tests/db-provisioning.test.ts`, `services/deployment-controller/tests/deployment.test.ts` and `tests/acceptance/test-database-helpers.sh`, then run deployment-controller typecheck/build, `bash -n` on all helper/acceptance scripts and `git diff --check`; record exact results in `docs/phase3/traceability-matrix.md` and leave any policy-blocked command as `not run`.
+
+### Gated live installation and evidence
+
+- [X] T101 [US2] With explicit Gate G2 approval, use `scripts/phase3/install-acceptance-helpers.sh` to install `db-acceptance-helper.sh` on the central database host after backup, verify its checksum/hostname/refusal behavior, and record sanitized installation plus rollback evidence in `docs/phase3/evidence/03-acceptance-helper-db.md`.
+- [X] T102 [US2] After T101 and with separate approval, run the completed `tests/acceptance/test-C.sh`; require provisioning, idempotency, isolation, public-port denial, checksum, isolated restore and full controller/PostgreSQL cleanup to pass before marking T081/T084/T085 complete in `specs/001-phase3-universal-deployment/tasks.md` and writing `docs/phase3/evidence/test-C.md`.
+- [X] T103 [US2] With explicit Gate G4 approval after T102, install `db-connectivity-helper.sh` on each approved application host using the backup/rollback installer, verify host allowlists and refusal behavior, and record sanitized evidence in `docs/phase3/evidence/04-acceptance-helper-app-hosts.md`.
+- [X] T104 [US2] After T103, run the completed `tests/acceptance/test-D.sh`; require TLS host/container success plus no-TLS and unauthorized-context failure on every approved host, verify temporary cleanup, then mark T082/T084/T086 complete in `specs/001-phase3-universal-deployment/tasks.md` and write `docs/phase3/evidence/test-D.md`.
+
+### Completion and delivery
+
+- [X] T105 [US2] Update `docs/phase3/traceability-matrix.md`, `CHANGELOG.md` and `docs/phase3/final-acceptance-report.md` using only T100–T104 results; do not mark FR-003, FR-004, FR-011 or SC-002 verified without their evidence files.
+- [X] T106 Before any commit or push, create a new `codex/postgres-acceptance-completion` branch from the reviewed base, confirm the diff contains only this remediation/completion scope, commit after local and approved live evidence review, and push only that new branch with explicit user approval; never push directly to `feature/universal_deployment` or `main`.
+
+**Checkpoint**: No abstract helper prerequisite remains. Local tests have recorded results, Test C
+has completed and cleaned its synthetic resources, Test D has completed on all approved hosts, and
+only then may the acceptance workflow be described as working.
+
+### Completion dependencies
+
+```text
+T089 ─▶ T092 ─▶ T093 ───────────────┐
+T090 ───────────────▶ T093 ─────────┤
+T091 ─┬─▶ T094 ─┐                   ├─▶ T097 ─┐
+      └─▶ T095 ─┼─▶ T096 ──────────┘        ├─▶ T100
+                └────────────────────▶ T098 ─┘
+T099 ────────────────────────────────────────┘
+
+T100 ─▶ T101 ─▶ T102 ─▶ T103 ─▶ T104 ─▶ T105 ─▶ T106
+```
+
+- T089, T090 and T091 can run in parallel because they edit different test files.
+- T094 and T095 can run in parallel after their shared shell-test contract exists.
+- T097 and T098 edit different wrapper scripts but both wait for the installer/helper interfaces.
+- T101–T104 are strictly sequential and each requires its own explicit live approval.
+
+### Parallel execution example
+
+```text
+Task A: T089 cleanup manager/provider tests
+Task B: T090 cleanup endpoint tests
+Task C: T091 helper shell tests
+
+After T091:
+Task D: T094 database-host helper
+Task E: T095 application-host helper
+```
+
+### Completion implementation strategy
+
+1. **MVP**: T089–T100. Finish all repository code and local validation without touching live hosts.
+2. **Database acceptance**: T101–T102 with Gate G2 approval; stop if cleanup is incomplete.
+3. **Connectivity acceptance**: T103–T104 with Gate G4 approval; stop on any host mismatch.
+4. **Evidence and delivery**: T105–T106 only after both live evidence files pass review.

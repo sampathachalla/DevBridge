@@ -28,6 +28,44 @@ numbered `002_*` and later; `001_initial.sql` is never edited.
 - DatabaseBackup: `checksum_sha256`, `size_bytes`, `path` (on the database host), `status`,
   `verified_restore_db`, which is nullable.
 
+### Derived PostgreSQL identifier rules
+
+- Source components are normalized once and must be non-empty after normalization.
+- Supported source characters are lowercase letters, digits, `_` and `-`; hyphens normalize to
+  underscores. API/config validation rejects other characters with a field-specific error.
+- A generated identifier that already matches the current InfraBridge contract is unchanged.
+- An overlong generated identifier is `<readable-prefix>_<stable-hash>`, where the hash is derived
+  from the complete normalized candidate. The result must fit PostgreSQL's 63-byte limit and the
+  stricter InfraBridge budget used by `validateSqlIdentifier`.
+- The mapping is deterministic: the same project and environment always produce the same database
+  and runtime-role names. Different complete inputs must not rely on the readable prefix for
+  uniqueness.
+- Adopted/external database names are never rewritten. Invalid direct identifiers are rejected.
+- No row, encrypted secret or PostgreSQL object is created until all source and derived identifiers
+  pass validation.
+
+### Synthetic managed-database cleanup
+
+`ManagedDatabase` gains no new persisted field. Cleanup is an operation with these preconditions:
+
+- `database_name` matches `^ib_synth_[a-z0-9_]+$` and the request identifies the exact managed row.
+- Exactly one dedicated runtime `DatabaseRole` and its `connection_secret_id` exist.
+- No active release/deployment references the managed database.
+- Provider deletion succeeds in PostgreSQL before controller metadata changes.
+
+State transition:
+
+```text
+provisioned synthetic database
+  → cleanup requested
+  → PostgreSQL database dropped
+  → PostgreSQL runtime role dropped
+  → role/managed-database/secret metadata removed
+```
+
+Any failure stops the transition and returns a non-success response. Production and adopted names
+never enter this transition.
+
 ## Secret (existing)
 
 `id`, `project_id`, `environment_name`, `name`, `version`, `ciphertext` (AES-256-GCM) and

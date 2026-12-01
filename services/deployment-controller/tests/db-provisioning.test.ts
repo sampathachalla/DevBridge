@@ -4,7 +4,35 @@ import type { FastifyInstance } from 'fastify';
 import { openDatabase, runMigrations } from '../src/database/db.js';
 import { buildApp } from '../src/app.js';
 import type { DeploymentControllerConfig } from '../src/config/env.js';
-import type { DatabaseProvider } from '../src/databases/database-manager.js';
+import {
+  DatabaseInUseError,
+  DatabaseManager,
+  DatabaseValidationError,
+  deriveSqlIdentifier,
+  normalizeDatabaseComponent,
+  PostgresProvider,
+  type DatabaseProvider,
+} from '../src/databases/database-manager.js';
+import { SecretsManager } from '../src/secrets/secrets-manager.js';
+
+describe('PostgreSQL identifier derivation', () => {
+  it('preserves valid names and deterministically bounds long names', () => {
+    expect(deriveSqlIdentifier('ib_employee_hub_production')).toBe('ib_employee_hub_production');
+    const first = deriveSqlIdentifier(`ib_${'same_prefix_'.repeat(5)}alpha_production`);
+    const repeated = deriveSqlIdentifier(`ib_${'same_prefix_'.repeat(5)}alpha_production`);
+    const second = deriveSqlIdentifier(`ib_${'same_prefix_'.repeat(5)}beta_production`);
+    expect(first).toBe(repeated);
+    expect(first).not.toBe(second);
+    expect(first).toMatch(/^ib_[a-z0-9_]{1,40}$/);
+    expect(first.length).toBeLessThanOrEqual(43);
+  });
+
+  it('normalizes supported components and rejects unsupported values', () => {
+    expect(normalizeDatabaseComponent('Employee-Hub_2', 'databaseName')).toBe('employee_hub_2');
+    expect(() => normalizeDatabaseComponent('', 'databaseName')).toThrow(/databaseName/);
+    expect(() => normalizeDatabaseComponent('employee hub', 'databaseName')).toThrow(/databaseName/);
+  });
+});
 
 const config: DeploymentControllerConfig = {
   port: 0,
@@ -16,6 +44,10 @@ const config: DeploymentControllerConfig = {
   secretsMasterKey: 'database-test-master-key-32-bytes!!',
   instanceManagerUrl: 'http://127.0.0.1:3002',
   baseDomain: 'dev.34.57.225.191.nip.io',
+  tunnelControllerUrl: 'http://127.0.0.1:3001',
+  githubOidcIssuer: 'https://token.actions.githubusercontent.com',
+  githubOidcAudience: 'infrabridge',
+  githubOidcWorkflow: 'test/workflow@',
 };
 
 describe('managed PostgreSQL provisioning', () => {
@@ -23,6 +55,8 @@ describe('managed PostgreSQL provisioning', () => {
   let app: FastifyInstance;
   let provisionCount: number;
   let runtimeConnectionString: string;
+  let cleanupCount: number;
+  let cleanupFailure: Error | null;
 
   const provider: DatabaseProvider = {
     engine: 'postgresql',
@@ -33,6 +67,10 @@ describe('managed PostgreSQL provisioning', () => {
     provision: async () => {
       provisionCount++;
     },
+    cleanup: async () => {
+      cleanupCount++;
+      if (cleanupFailure) throw cleanupFailure;
+    },
   };
 
   const auth = { authorization: `Bearer ${config.adminApiToken}` };
@@ -40,6 +78,8 @@ describe('managed PostgreSQL provisioning', () => {
   beforeEach(async () => {
     provisionCount = 0;
     runtimeConnectionString = '';
+    cleanupCount = 0;
+    cleanupFailure = null;
     db = openDatabase(':memory:');
     runMigrations(db);
     app = await buildApp(db, config, { databaseProvider: provider });
@@ -141,5 +181,82 @@ describe('managed PostgreSQL provisioning', () => {
       .prepare(`SELECT COUNT(*) AS count FROM managed_databases WHERE project_id = ? AND environment_name = ? AND logical_name = ?`)
       .get(projectId, 'production', 'primary') as { count: number };
     expect(managedCount.count).toBe(1);
+  });
+
+  async function createDatabase(databaseName: string, environmentName = 'a') {
+    const projectResponse = await app.inject({
+      method: 'POST', url: '/api/v1/deploy-projects', headers: auth,
+      payload: { name: `cleanup-${databaseName}-${environmentName}` },
+    });
+    const projectId = projectResponse.json().project.id as string;
+    const adminSecret = await app.inject({
+      method: 'POST', url: '/api/v1/secrets', headers: auth,
+      payload: { name: `admin-${databaseName}-${environmentName}`, category: 'database_provisioner', value: 'postgresql://admin:redacted@db/postgres?sslmode=require' },
+    });
+    await app.inject({
+      method: 'POST', url: '/api/v1/database-servers', headers: auth,
+      payload: { name: `server-${databaseName}-${environmentName}`, instanceId: 'db-host', engine: 'postgresql', host: 'db', port: 5432, adminSecretId: adminSecret.json().secret.id },
+    });
+    const response = await app.inject({
+      method: 'POST', url: '/api/v1/databases', headers: auth,
+      payload: { projectId, environmentName, serverId: `server-${databaseName}-${environmentName}`, logicalName: 'primary', databaseName },
+    });
+    return { projectId, database: response.json().database as { id: string; database_name: string } };
+  }
+
+  it('cleans only an owned synthetic database and removes metadata after provider success', async () => {
+    const created = await createDatabase('synth');
+    const role = db.prepare(`SELECT role_name, secret_id FROM database_roles WHERE database_id = ?`).get(created.database.id) as { role_name: string; secret_id: string };
+    const manager = new DatabaseManager(db, new SecretsManager(db, config.secretsMasterKey), provider);
+
+    await manager.cleanupSyntheticDatabase(created.database.id);
+
+    expect(cleanupCount).toBe(1);
+    expect(db.prepare(`SELECT 1 FROM managed_databases WHERE id = ?`).get(created.database.id)).toBeUndefined();
+    expect(db.prepare(`SELECT 1 FROM database_roles WHERE database_id = ?`).get(created.database.id)).toBeUndefined();
+    expect(db.prepare(`SELECT 1 FROM secrets WHERE id = ?`).get(role.secret_id)).toBeUndefined();
+  });
+
+  it('rejects non-synthetic names, incorrect ownership, and active references', async () => {
+    const manager = new DatabaseManager(db, new SecretsManager(db, config.secretsMasterKey), provider);
+    const ordinary = await createDatabase('application');
+    await expect(manager.cleanupSyntheticDatabase(ordinary.database.id)).rejects.toBeInstanceOf(DatabaseValidationError);
+
+    const ownership = await createDatabase('synth', 'ownership');
+    db.prepare(`UPDATE database_roles SET role_name = 'ib_runtime' WHERE database_id = ?`).run(ownership.database.id);
+    await expect(manager.cleanupSyntheticDatabase(ownership.database.id)).rejects.toBeInstanceOf(DatabaseValidationError);
+
+    const active = await createDatabase('synth', 'active');
+    db.prepare(
+      `INSERT INTO releases (id, project_id, environment_name, version_number, config_hash, target_instance_id, strategy, status, created_by, created_at)
+       VALUES ('active-release', ?, 'active', 1, 'hash', 'instance', 'recreate', 'active', 'test', ?)`,
+    ).run(active.projectId, new Date().toISOString());
+    await expect(manager.cleanupSyntheticDatabase(active.database.id)).rejects.toBeInstanceOf(DatabaseInUseError);
+    expect(cleanupCount).toBe(0);
+  });
+
+  it('preserves all metadata when provider cleanup fails', async () => {
+    const created = await createDatabase('synth', 'failure');
+    cleanupFailure = new Error('provider-secret-detail');
+    const manager = new DatabaseManager(db, new SecretsManager(db, config.secretsMasterKey), provider);
+    await expect(manager.cleanupSyntheticDatabase(created.database.id)).rejects.toThrow('provider-secret-detail');
+    expect(db.prepare(`SELECT 1 FROM managed_databases WHERE id = ?`).get(created.database.id)).toBeTruthy();
+    expect(db.prepare(`SELECT 1 FROM database_roles WHERE database_id = ?`).get(created.database.id)).toBeTruthy();
+  });
+
+  it('drops the PostgreSQL database before its dedicated role', async () => {
+    const statements: string[] = [];
+    const client = {
+      connect: async () => {},
+      end: async () => {},
+      query: async (sql: string) => {
+        if (sql.startsWith('SELECT format')) return { rows: [{ drop_database: 'DROP DATABASE "ib_synth_a"', drop_role: 'DROP ROLE "ib_synth_a_app"' }] };
+        statements.push(sql);
+        return { rows: [] };
+      },
+    };
+    const postgres = new PostgresProvider(() => client as never);
+    await postgres.cleanup({ adminConnectionString: 'redacted', databaseName: 'ib_synth_a', roleName: 'ib_synth_a_app' });
+    expect(statements).toEqual(['DROP DATABASE "ib_synth_a"', 'DROP ROLE "ib_synth_a_app"']);
   });
 });

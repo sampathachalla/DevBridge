@@ -4,7 +4,14 @@ import type Database from 'better-sqlite3';
 import { parseAndValidateConfig, ConfigValidationError } from '@infrabridge/config-validator';
 import type { DeploymentControllerConfig } from '../config/env.js';
 import { SecretsManager } from '../secrets/secrets-manager.js';
-import { DatabaseManager } from '../databases/database-manager.js';
+import {
+  DatabaseManager,
+  DatabaseInUseError,
+  DatabaseNotFoundError,
+  DatabaseValidationError,
+  normalizeDatabaseComponent,
+  validateDirectSqlIdentifier,
+} from '../databases/database-manager.js';
 import {
   UnsafeManifestError,
   validateComposeSafety,
@@ -680,6 +687,15 @@ export async function registerRoutes(
       databaseName: string;
     };
     try {
+      if (typeof body.projectId !== 'string' || !body.projectId.trim()) {
+        throw new DatabaseValidationError('projectId', 'is required');
+      }
+      if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(body.projectId)) {
+        throw new DatabaseValidationError('projectId', 'must reference an existing project');
+      }
+      normalizeDatabaseComponent(body.environmentName, 'environmentName');
+      normalizeDatabaseComponent(body.logicalName, 'logicalName');
+      normalizeDatabaseComponent(body.databaseName, 'databaseName');
       const res = await databases.provisionManagedDatabase({
         ownerId: request.depAuth!.actorId,
         projectId: body.projectId,
@@ -692,6 +708,9 @@ export async function registerRoutes(
       events.publish({ type: 'database.provisioned', projectId: body.projectId, environmentName: body.environmentName });
       return reply.code(res.created ? 201 : 200).send(res);
     } catch (error) {
+      if (error instanceof DatabaseValidationError) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', field: error.field, message: error.message });
+      }
       return reply.code(502).send({
         error: 'DATABASE_PROVISION_FAILED',
         message: secrets.redact(error instanceof Error ? error.message : 'Database provisioning failed'),
@@ -704,6 +723,23 @@ export async function registerRoutes(
   }, async () => ({
     databases: db.prepare(`SELECT * FROM managed_databases ORDER BY created_at DESC`).all(),
   }));
+
+  app.delete('/api/v1/databases/:id', {
+    preHandler: requireScope('databases:manage'),
+  }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      await databases.cleanupSyntheticDatabase(id);
+      recordAudit(request.depAuth!.actorId, 'database.synthetic_deleted', 'database', id, 'success');
+      return reply.code(204).send();
+    } catch (error) {
+      if (error instanceof DatabaseNotFoundError) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Database not found' });
+      if (error instanceof DatabaseValidationError) return reply.code(400).send({ error: 'VALIDATION_ERROR', field: error.field, message: error.message });
+      if (error instanceof DatabaseInUseError) return reply.code(409).send({ error: 'DATABASE_IN_USE', message: error.message });
+      recordAudit(request.depAuth!.actorId, 'database.synthetic_deleted', 'database', id, 'error');
+      return reply.code(502).send({ error: 'DATABASE_CLEANUP_FAILED', message: 'Database cleanup failed; controller metadata was preserved' });
+    }
+  });
 
   app.post('/api/v1/databases/:id/adopt', {
     preHandler: requireScope('databases:manage'),
@@ -719,6 +755,16 @@ export async function registerRoutes(
       password?: string;
     };
     try {
+      if (typeof body.projectId !== 'string' || !body.projectId.trim()) {
+        throw new DatabaseValidationError('projectId', 'is required');
+      }
+      if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(body.projectId)) {
+        throw new DatabaseValidationError('projectId', 'must reference an existing project');
+      }
+      normalizeDatabaseComponent(body.environmentName, 'environmentName');
+      normalizeDatabaseComponent(body.logicalName, 'logicalName');
+      validateDirectSqlIdentifier(body.databaseName, 'databaseName');
+      if (body.roleName !== undefined) validateDirectSqlIdentifier(body.roleName, 'roleName');
       const adopted = databases.adoptExistingDatabase({
         projectId: body.projectId,
         environmentName: body.environmentName,
@@ -734,6 +780,9 @@ export async function registerRoutes(
       recordAudit(request.depAuth!.actorId, 'database.adopted', 'database', (adopted as { id: string }).id, 'success', {});
       return reply.code(201).send({ database: adopted });
     } catch (error) {
+      if (error instanceof DatabaseValidationError) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', field: error.field, message: error.message });
+      }
       return reply.code(400).send({
         error: 'DATABASE_ADOPT_FAILED',
         message: secrets.redact(error instanceof Error ? error.message : 'Database adoption failed'),

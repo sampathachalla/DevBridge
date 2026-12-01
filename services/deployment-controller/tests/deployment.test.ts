@@ -55,13 +55,21 @@ const testConfig: DeploymentControllerConfig = {
   secretsMasterKey: 'test-master-key-32-bytes-minimum!!',
   instanceManagerUrl: 'http://127.0.0.1:3002',
   baseDomain: 'dev.34.57.225.191.nip.io',
+  tunnelControllerUrl: 'http://127.0.0.1:3001',
+  githubOidcIssuer: 'https://token.actions.githubusercontent.com',
+  githubOidcAudience: 'infrabridge',
+  githubOidcWorkflow: 'test/workflow@',
 };
 
+let databaseCleanupFailure: Error | null = null;
 const testDatabaseProvider: DatabaseProvider = {
   engine: 'postgresql',
   buildConnectionString: ({ host, port, databaseName, username, password, tlsMode }) =>
     `postgresql://${username}:${password}@${host}:${port}/${databaseName}?sslmode=${tlsMode}`,
   provision: async () => {},
+  cleanup: async () => {
+    if (databaseCleanupFailure) throw databaseCleanupFailure;
+  },
 };
 
 let activeReleaseId: string | null = null;
@@ -91,6 +99,7 @@ describe('Phase 3 Deployment, Database, Secrets & Release Controller', () => {
 
   beforeEach(async () => {
     activeReleaseId = null;
+    databaseCleanupFailure = null;
     db = openDatabase(':memory:');
     runMigrations(db);
     backupQueue = createFakeBackupQueue();
@@ -328,6 +337,107 @@ services:
     });
     expect(rest.statusCode).toBe(202);
     expect(rest.json().restore.restore_target).toMatch(/^ib_synth_restore_\d{8}t\d{6}z$/);
+  });
+
+  it('rejects invalid database request fields before persistence', async () => {
+    const projectResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/deploy-projects',
+      headers: authHdr,
+      payload: { name: 'database-validation-project' },
+    });
+    const validProjectId = projectResponse.json().project.id as string;
+    const cases = [
+      { field: 'projectId', payload: { projectId: '' } },
+      { field: 'environmentName', payload: { environmentName: 'prod uction' } },
+      { field: 'logicalName', payload: { logicalName: '' } },
+      { field: 'databaseName', payload: { databaseName: 'bad/name' } },
+    ];
+    const base = {
+      projectId: validProjectId,
+      environmentName: 'production',
+      serverId: 'missing-server',
+      logicalName: 'primary',
+      databaseName: 'application',
+    };
+
+    for (const testCase of cases) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/databases',
+        headers: authHdr,
+        payload: { ...base, ...testCase.payload },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ error: 'VALIDATION_ERROR', field: testCase.field });
+    }
+
+    expect((db.prepare('SELECT COUNT(*) AS count FROM managed_databases').get() as { count: number }).count).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS count FROM secrets').get() as { count: number }).count).toBe(0);
+  });
+
+  async function createSyntheticDatabase(suffix: string) {
+    const project = await app.inject({ method: 'POST', url: '/api/v1/deploy-projects', headers: authHdr, payload: { name: `delete-${suffix}` } });
+    const projectId = project.json().project.id as string;
+    const admin = await app.inject({
+      method: 'POST', url: '/api/v1/secrets', headers: authHdr,
+      payload: { name: `delete-admin-${suffix}`, category: 'database_provisioner', value: 'postgresql://admin:provider-secret@db/postgres?sslmode=require' },
+    });
+    await app.inject({
+      method: 'POST', url: '/api/v1/database-servers', headers: authHdr,
+      payload: { name: `delete-server-${suffix}`, instanceId: 'db-host', engine: 'postgresql', host: 'db', port: 5432, adminSecretId: admin.json().secret.id },
+    });
+    const database = await app.inject({
+      method: 'POST', url: '/api/v1/databases', headers: authHdr,
+      payload: { projectId, environmentName: suffix, serverId: `delete-server-${suffix}`, logicalName: 'primary', databaseName: 'synth' },
+    });
+    return { projectId, id: database.json().database.id as string };
+  }
+
+  it('enforces the synthetic database cleanup response and authorization contract', async () => {
+    const missing = await app.inject({ method: 'DELETE', url: '/api/v1/databases/missing', headers: authHdr });
+    expect(missing.statusCode).toBe(404);
+
+    const scopedClient = await app.inject({
+      method: 'POST', url: '/api/v1/deployment-clients', headers: authHdr,
+      payload: { name: 'database-reader', scopes: ['databases:read'] },
+    });
+    const forbidden = await app.inject({
+      method: 'DELETE', url: '/api/v1/databases/missing',
+      headers: { authorization: `Bearer ${scopedClient.json().token}` },
+    });
+    expect(forbidden.statusCode).toBe(403);
+
+    const ordinary = await createSyntheticDatabase('ordinary');
+    db.prepare(`UPDATE managed_databases SET database_name = 'ib_production' WHERE id = ?`).run(ordinary.id);
+    const refused = await app.inject({ method: 'DELETE', url: `/api/v1/databases/${ordinary.id}`, headers: authHdr });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toMatchObject({ error: 'VALIDATION_ERROR' });
+
+    const active = await createSyntheticDatabase('active');
+    db.prepare(
+      `INSERT INTO releases (id, project_id, environment_name, version_number, config_hash, target_instance_id, strategy, status, created_by, created_at)
+       VALUES ('delete-active-release', ?, 'active', 1, 'hash', 'instance', 'recreate', 'active', 'test', ?)`,
+    ).run(active.projectId, new Date().toISOString());
+    const conflict = await app.inject({ method: 'DELETE', url: `/api/v1/databases/${active.id}`, headers: authHdr });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({ error: 'DATABASE_IN_USE' });
+
+    const failed = await createSyntheticDatabase('failure');
+    databaseCleanupFailure = new Error('provider-secret-detail');
+    const providerFailure = await app.inject({ method: 'DELETE', url: `/api/v1/databases/${failed.id}`, headers: authHdr });
+    expect(providerFailure.statusCode).toBe(502);
+    expect(providerFailure.json()).toMatchObject({ error: 'DATABASE_CLEANUP_FAILED' });
+    expect(JSON.stringify(providerFailure.json())).not.toContain('provider-secret');
+    const cleanupAudit = db.prepare(`SELECT metadata_json FROM audit_logs WHERE resource_id = ? ORDER BY created_at DESC LIMIT 1`).get(failed.id) as { metadata_json: string };
+    expect(cleanupAudit.metadata_json).not.toContain('provider-secret');
+    expect(db.prepare(`SELECT 1 FROM managed_databases WHERE id = ?`).get(failed.id)).toBeTruthy();
+
+    databaseCleanupFailure = null;
+    const success = await createSyntheticDatabase('success');
+    const removed = await app.inject({ method: 'DELETE', url: `/api/v1/databases/${success.id}`, headers: authHdr });
+    expect(removed.statusCode).toBe(204);
+    expect(db.prepare(`SELECT 1 FROM managed_databases WHERE id = ?`).get(success.id)).toBeUndefined();
   });
 
   it('handles deployment approval, locking, release activation, and rollback', async () => {

@@ -18,6 +18,32 @@ Each step needs the user's go-ahead in chat. A **STOP** condition means Codex re
 
 ## Steps
 
+### Acceptance helper installation (before Tests C and D)
+
+With explicit Gate G2 approval, back up any existing destination under
+`/var/backups/infrabridge/<timestamp>/`, then install
+`scripts/phase3/db-acceptance-helper.sh` as root-owned mode `0755` on the central database host.
+Record the exact restore/remove command before installation.
+
+With separate Gate G4 approval, repeat the same backup-first process for
+`scripts/phase3/db-connectivity-helper.sh` on each approved application host. Confirm the helper's
+host allowlist before Test D. A checksum or hostname mismatch is a STOP condition. These helpers are
+one-shot commands; they must not install services, timers, listeners or background processes.
+
+Install with:
+
+```sh
+sudo scripts/phase3/install-acceptance-helpers.sh --kind database --source scripts/phase3/db-acceptance-helper.sh
+sudo scripts/phase3/install-acceptance-helpers.sh --kind application --source scripts/phase3/db-connectivity-helper.sh
+```
+
+Record the printed backup directory. Rollback repeats the matching command with
+`--rollback /var/backups/infrabridge/<recorded-directory>`. The database host must match
+`INFRABRIDGE_DATABASE_HELPER_HOSTS`; application hosts must match
+`INFRABRIDGE_APPLICATION_HELPER_HOSTS`. The protected Test D inventory is mode `0600`, with one
+`instance|ssh-target|settings-file` entry per line. An unsafe entry, wrong file mode, absent CA
+path, or failed cleanup is a STOP condition. Live helper installation is **not run**.
+
 | Step | Gate | Hosts | Do | STOP if |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 Preflight | G0 | all 5 | Read-only checks: arch, OS, CPU, RAM, disk, Docker and Compose versions, existing database engines and containers, listening ports (5432, 51820), existing WireGuard and `10.99.0.0/24` routes, firewall and security lists, sudo availability, agent version | The subnet or ports are already in use, the arch differs from the plan, or a host is below the minimum free disk or available RAM for its role in research.md R-14 (application 10 GiB / 1 GiB; database 20 GiB / 4 GiB; control plane 5 GiB / 512 MiB). Re-check these at the start of every gate. |

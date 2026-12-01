@@ -150,3 +150,108 @@ Copilot has filled in the final report from that evidence.
 | :--- | :--- | :--- |
 | G8: code changes in the EmployeeHub repo, although brief section 7 says "Do not modify Employee Hub" | The user's 2026-11-28 instruction names EmployeeHub as a project to make deployable through DevBridge | Keeping EmployeeHub config-only would leave its 4 components undeployable. Changes stay limited to the build, health, env and CORS items in the readiness checklist, on a branch, with no live redeploy. **The user should confirm this before Claude starts on EmployeeHub.** |
 | Two non-Copilot write paths inside DevBridge (`deployments/projects/*`, `docs/phase3/evidence/`) | The user asked for global deployment config in DevBridge, and only the product owners know each component | Routing every config line through Copilot would serialize the work. The paths are disjoint, and Copilot still reviews and commits them. |
+
+## Remediation plan: PostgreSQL identifiers and acceptance coverage
+
+This addendum closes two post-implementation gaps without changing the existing deployment,
+provisioning, backup or restore architecture.
+
+### Technical context
+
+- **Runtime**: Node.js 22 / TypeScript 5.7 in `services/deployment-controller`; POSIX shell for
+  `tests/acceptance/`.
+- **Existing behavior to preserve**: already-valid names such as `ib_employee_hub_production`
+  remain byte-for-byte unchanged; provisioning remains idempotent on
+  `(project_id, environment_name, logical_name)`; restores remain isolated and never overwrite a
+  source database.
+- **PostgreSQL constraint**: identifiers are limited to 63 bytes. InfraBridge continues to use a
+  stricter generated-name budget so suffixes remain readable and collision-resistant.
+- **Validation boundary**: reject empty or unsupported project/environment/database source names
+  before any secret, managed-database row or PostgreSQL object is created.
+- **Acceptance boundary**: `test-C.sh` and `test-D.sh` are operator-invoked live checks. They load
+  credentials from environment variables, fail closed, emit sanitized evidence, and never run as
+  part of the ordinary unit-test suite or deployment workflow.
+- **Unknowns**: none. Naming and acceptance behavior are fixed by R-17, R-18 and
+  `contracts/database-acceptance.md`.
+
+### Implementation sequence
+
+1. Add one shared pure helper in the database manager for normalization and deterministic derived
+   identifiers. Preserve a valid candidate unchanged; otherwise truncate its readable prefix and
+   append a fixed-length SHA-256 suffix within the configured budget.
+2. Apply the helper consistently to generated database and runtime-role names. Validate direct
+   adoption names without silently changing them.
+3. Validate project, environment, logical and requested database-name inputs at the API/config
+   boundary and return a clear `400 VALIDATION_ERROR` before provisioning side effects.
+4. Add focused unit coverage for unchanged legacy names, hyphen normalization, maximum length,
+   stable output, collision resistance, unsupported characters and rejection before persistence.
+5. Add `tests/acceptance/test-C.sh` for provisioning, isolation, public-port rejection, backup
+   checksum verification and isolated restore verification.
+6. Add `tests/acceptance/test-D.sh` for TLS connectivity from each approved application host and
+   from a temporary container on that host, including negative checks for unauthorized access.
+7. Update the acceptance README and evidence template references. Do not execute either live script
+   without the user's explicit gate approval.
+
+### Constitution check (post-design)
+
+The repository constitution is still an unfilled template, so it adds no enforceable project gates.
+The applicable repository rules pass: the change is narrow, reuses the existing database manager
+and backup queue, introduces no dependency or alternate infrastructure, keeps credentials out of
+Git and logs, and leaves live tests opt-in. No existing project name, database, deployment target or
+public route is migrated by this remediation.
+
+## Completion plan: repository-owned acceptance helpers
+
+The first remediation pass exposed an unresolved integration gap: `test-C.sh` and `test-D.sh`
+delegate their privileged checks to helper paths that are neither implemented nor installed. This
+completion phase replaces those abstract dependencies with concrete, repository-owned helpers and
+adds safe synthetic cleanup.
+
+### Technical context
+
+- **Database-host helper**: `scripts/phase3/db-acceptance-helper.sh`, installed root-owned and mode
+  `0755` on the PostgreSQL host. It reuses the container/admin-secret access pattern already used by
+  `scripts/phase3/db-backup.sh` and refuses names outside `ib_synth_*`.
+- **Application-host helper**: `scripts/phase3/db-connectivity-helper.sh`, installed root-owned and
+  mode `0755` on approved application hosts. It accepts protected connection material on stdin or
+  through a mode-`0600` temporary file, runs host/container TLS checks and negative checks, and
+  removes only its own temporary files/containers.
+- **Orchestration**: Test C and Test D use explicit SSH targets from protected inventory files. SSH
+  remains an operator-only acceptance mechanism; normal project deployment continues through the
+  Instance Agent and Deployment Controller.
+- **Synthetic cleanup API**: add an admin-scoped deletion path for managed databases whose stored
+  name matches `^ib_synth_[a-z0-9_]+$`. The provider drops the database and its dedicated runtime
+  role, then the controller removes only that managed record, role record and encrypted secret.
+  Non-synthetic names, active references or missing ownership metadata are rejected.
+- **Credentials**: generated acceptance passwords travel only through stdin or protected files,
+  never command arguments or logs. The helpers may rotate credentials only for synthetic resources
+  created by the current acceptance run.
+- **Test execution**: targeted Vitest files, controller typecheck/build, shell syntax checks and
+  shell unit tests are required. If the host policy blocks Vitest before process start, the result
+  stays `not run`; implementation is not declared complete until an allowed test runner executes it.
+- **Unknowns**: none. Interfaces and stop conditions are fixed in the updated database acceptance
+  contract and R-19/R-20.
+
+### Implementation sequence
+
+1. Write unit tests for synthetic-only cleanup and helper input validation before implementation.
+2. Extend `DatabaseProvider` with synthetic cleanup, implement safe PostgreSQL drop ordering, and
+   expose an admin/scope-protected DELETE route that cannot target production names.
+3. Implement the database-host helper by extracting/reusing the safe `admin_exec`/`psql_db`
+   conventions from the existing backup runner without refactoring that runner.
+4. Implement the application-host helper with exact subcommands for host TLS, container TLS,
+   no-TLS rejection, unauthorized-role rejection and cleanup.
+5. Replace both abstract helper environment variables in Test C/Test D with explicit repository
+   helper paths, protected inventories and SSH execution. Add cleanup traps that call the controller
+   endpoint and host helpers by recorded IDs/names only.
+6. Add installer/runbook steps with backups and rollback commands. Do not install or execute live
+   helpers without separate Gate G2/G4 approval.
+7. Run local tests through the permitted test interface, then run gated Test C followed by Test D,
+   record sanitized evidence and only then mark the live tasks complete.
+
+### Constitution check (post-design)
+
+The constitution remains an unfilled template. Repository rules pass: this plan reuses the existing
+PostgreSQL container, backup runner, SSH/runbook access and controller authorization; adds no daemon,
+dependency, public listener or alternate infrastructure; constrains destructive cleanup to recorded
+synthetic resources; and preserves all existing application databases and deployment behavior.

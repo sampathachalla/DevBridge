@@ -323,3 +323,62 @@ Each decision lists what was chosen, why, and what else was considered.
 | Hard-coded `localhost:8050`, `:4000`, `:5173`, `:8000` and `:8081` URLs as defaults | Several repos | Claude and Antigravity, using readiness item 4 |
 | `max_connections` and memory sizing are unknown until preflight | OCI database host | Codex reports, then Copilot sets the values in the Compose template |
 | AMD64 vs ARM64 for each GCP VM is assumed, not verified | Instance runbook step 1 | Codex |
+
+### R-17: Deterministic PostgreSQL identifiers with compatibility preservation
+
+- **Decision**: Centralize identifier derivation in one pure helper. Normalize supported source
+  components to lowercase snake case. If `ib_<project>_<environment>` already satisfies the
+  current InfraBridge identifier contract, return it unchanged. If it exceeds the name budget,
+  retain a readable prefix and append an underscore plus a fixed-length SHA-256 digest derived
+  from the complete normalized candidate. Derive the runtime role from the final database name
+  with the same rule. Directly adopted database and role names are validated, not truncated.
+- **Rationale**: Existing deployments keep their names, long inputs map reproducibly on every
+  controller, and the digest prevents two names with the same truncated prefix from colliding.
+  Rejecting unsupported or empty source components before persistence gives users a clear error
+  instead of a late PostgreSQL or generic provisioning failure.
+- **Alternatives considered**: Reject every overlong source name (safe but unnecessarily restrictive
+  and less friendly for repository-derived project names); silently truncate without a digest
+  (rejected because it can collide); use a random suffix (rejected because retries would not be
+  idempotent).
+
+### R-18: Live database acceptance remains explicit and fail closed
+
+- **Decision**: Implement Test C and Test D as two POSIX-compatible scripts under
+  `tests/acceptance/`, following `contracts/database-acceptance.md`. Scripts require explicit
+  environment variables, refuse production-looking synthetic names outside the `ib_synth_`
+  namespace, use temporary files with cleanup traps, redact connection material, and return
+  non-zero on any missing prerequisite or failed assertion.
+- **Rationale**: The provisioning and backup runner are live infrastructure paths that unit tests
+  intentionally fake. Repeatable scripts provide the missing end-to-end proof while respecting the
+  repository rule that live tests run only when requested.
+- **Alternatives considered**: Fold these checks into Vitest (rejected because they need real hosts,
+  WireGuard and PostgreSQL); one large acceptance script (rejected because provisioning/isolation
+  and per-host connectivity have different gates and cleanup scopes); automatic CI execution
+  (rejected because the scripts operate on live infrastructure).
+
+### R-19: Acceptance helpers are repository-owned host tools, not external prerequisites
+
+- **Decision**: Add one purpose-built helper for the database host and one for approved application
+  hosts under `scripts/phase3/`. Test C and Test D invoke them over explicit operator SSH targets
+  from protected inventory files. Helpers expose fixed subcommands, validate every identifier,
+  accept secrets only through stdin/protected files and leave no background process.
+- **Rationale**: The current wrapper scripts cannot run because their helper environment variables
+  point to nonexistent executables. Repository-owned helpers make the workflow reproducible and
+  reviewable while reusing access already required by the Phase 3 runbook.
+- **Alternatives considered**: add arbitrary-shell operations to the Instance Agent (rejected because
+  it widens the privilege boundary); create a database-host HTTP service (rejected because it adds a
+  listener and credential); keep operator-supplied helpers (rejected because acceptance would remain
+  incomplete and non-repeatable).
+
+### R-20: Cleanup is controller-coordinated and synthetic-only
+
+- **Decision**: Add an authenticated DELETE operation for managed databases, but permit it only when
+  the stored database name begins `ib_synth_`, the database has exactly one recorded dedicated
+  runtime role/secret, and no active deployment references it. PostgreSQL drops the database before
+  its role; controller rows and the encrypted secret are removed only after provider success.
+- **Rationale**: Direct host cleanup would leave stale controller records and encrypted secrets.
+  A narrow controller operation preserves consistency and gives Test C deterministic cleanup without
+  creating a general production-database deletion feature.
+- **Alternatives considered**: direct SQL plus manual SQLite edits (rejected as unsafe and
+  non-transactional); a general database DELETE endpoint (rejected because it could target
+  production); leave synthetic records behind (rejected because repeat runs would not be clean).

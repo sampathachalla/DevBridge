@@ -13,6 +13,7 @@ transport.tls.force = true
 
 # Shared transport token (supplements per-session signed grants validated by plugin)
 auth.method = "token"
+auth.additionalScopes = ["HeartBeats"]
 auth.token = "{{ .Envs.FRP_AUTH_TOKEN }}"
 
 # Internal-only webServer for health/reconciliation (never published externally)

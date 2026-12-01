@@ -3,7 +3,9 @@ serverAddr = "gateway.example.com"
 serverPort = 7000
 
 transport.tls.enable = true
+transport.heartbeatInterval = 30
 auth.method = "token"
+auth.additionalScopes = ["HeartBeats"]
 auth.token = "<FRP_AUTH_TOKEN>"
 
 # Client identity & short-lived signed session grant

@@ -106,12 +106,14 @@ Universal deployment is implemented through the controller, instance agents, a r
 | --- | --- | --- | --- |
 | proDetection | iithawk | Deployed and healthy | `https://prodetection-production-web-6535.dev.34.57.225.191.nip.io` |
 | EmployeeHub | iithawk | Deployed and healthy | `https://employee-hub-production-api-a021.dev.34.57.225.191.nip.io` |
-| ProsCard | OCI 1640 | Deployed and healthy | `https://proscard-production-api-c738.dev.34.57.225.191.nip.io` |
-| VisitorKiosk API | OCI 1640 | Deployed and healthy | `https://visitor-kiosk-production-api-2159.dev.34.57.225.191.nip.io` |
-| VisitorKiosk web | OCI 1640 | Deployed and healthy | `https://visitor-kiosk-production-web-4861.dev.34.57.225.191.nip.io` |
+| ProsCard | iithawk | Deployed and healthy | `https://proscard-production-api-203b.dev.34.57.225.191.nip.io` |
+| VisitorKiosk API | iithawk | Deployed and healthy | `https://visitor-kiosk-production-api-9688.dev.34.57.225.191.nip.io` |
+| VisitorKiosk web | iithawk | Deployed and healthy | `https://visitor-kiosk-production-web-6d06.dev.34.57.225.191.nip.io` |
 | PrepPros | OCI 1635 | Parked intentionally | Retained service; deployment awaits its required OpenAI/Hermes configuration. |
 
 Application ports are bound to `127.0.0.1`; the tunnel is the public entry point. The persistent hostname allocation is owned by InfraBridge, so individual projects do not need DNS records or project-specific gateway Caddy routes.
+
+The superseded ProsCard `...-c738` and VisitorKiosk `...-2159` / `...-4861` hostname allocations were released on 2026-11-30 after confirming they had no connected sessions. Use the current endpoints in the table above.
 
 ## 7. Production cutover and compatibility aliases
 
@@ -135,6 +137,8 @@ Later, publish application builds with the new endpoints, update external webhoo
 ## 8. Tunnel lifecycle improvements
 
 Persistent tunnel hostnames are allocated automatically. The CLI now starts a supervisor rather than leaving a bare `frpc` process. When a short-lived session grant expires or `frpc` exits, the supervisor requests a replacement session, preserves the same persistent hostname, updates local tunnel state, and restarts `frpc` with backoff.
+
+Both generated `frpc` configurations and the gateway authenticate the `HeartBeats` scope. This lets the controller's FRP `Ping` plugin refresh `last_seen_at`, so reconciliation does not mark a live proxy disconnected. When a deployment changes its target/client identity, the replacement receives a new persistent hostname; release the disconnected old allocation and update consumers to the current endpoint.
 
 Useful CLI commands include:
 

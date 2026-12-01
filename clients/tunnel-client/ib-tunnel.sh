@@ -55,7 +55,9 @@ while true; do
       "serverAddr = \(.gateway.host | @json)\n" +
       "serverPort = \(.gateway.port)\n" +
       "transport.tls.enable = true\n" +
+      "transport.heartbeatInterval = 30\n" +
       "auth.method = \"token\"\n" +
+      "auth.additionalScopes = [\"HeartBeats\"]\n" +
       "auth.token = \(.gateway.authToken | @json)\n" +
       "user = \($user | @json)\n" +
       "metadatas.grant = \(.gateway.grant | @json)\n\n" +

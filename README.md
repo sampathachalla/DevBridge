@@ -8,6 +8,18 @@ InfraBridge is a self-hosted reverse tunneling platform (similar to ngrok) that 
 
 ## Architecture
 
+The live InfraBridge edge runs on Oracle Cloud instance `employeehub-a1-20260816-1640`.
+Caddy, the tunnel gateway, the tunnel controller, the instance manager, and the deployment
+controller run on that host. The public controller is
+`https://control.150.136.12.178.nip.io`, and tunnel clients connect on TCP port `7000`.
+
+Shared PostgreSQL runs on a separate Oracle Cloud instance, `employeehub-a1-20260816-1635`.
+Project application workloads run on Google Cloud. On December 2, 2026, fresh GitHub Actions
+deployments through the OCI edge passed for EmployeeHub, proDetection, ProsCard, and
+VisitorKiosk. PrepPros had no active release and no deployment workflow on `main`.
+Automatic host selection is in source control and has yet to be rolled out to the live
+deployment controller.
+
 InfraBridge separates the **control plane** from the **data plane**:
 
 ```text
@@ -68,11 +80,11 @@ Enroll once against the Tunnel Controller using an interactive hidden prompt (or
 
 ```bash
 # Interactive hidden prompt (recommended)
-infrabridge login --controller https://control.34.57.225.191.nip.io --owner <your-owner-id>
+infrabridge login --controller https://control.150.136.12.178.nip.io --owner <your-owner-id>
 
 # Or via stdin (no secret in shell history)
 printf '%s' "<ENROLLMENT_BOOTSTRAP_SECRET>" | infrabridge login \
-  --controller https://control.34.57.225.191.nip.io \
+  --controller https://control.150.136.12.178.nip.io \
   --owner <your-owner-id> \
   --secret-stdin
 
@@ -132,7 +144,7 @@ Example output:
 Project: my-project | Service: default
   Mode:       persistent
   Local URL:  http://127.0.0.1:3000
-  Public URL: https://my-project-a81f.dev.34.57.225.191.nip.io
+  Public URL: https://my-project-a81f.dev.150.136.12.178.nip.io
 ```
 
 ### Step 3: Check status or disconnect
@@ -153,9 +165,9 @@ Validated by [schemas/infrabridge.schema.json](schemas/infrabridge.schema.json).
 
 | Mode | Behavior | Example |
 | :--- | :--- | :--- |
-| `persistent` *(default)* | Automatically allocates `<slug>-<4hex>.dev.<domain>` once and reuses it across disconnects, restarts, and reconnections. | `my-app-a81f.dev.34.57.225.191.nip.io` |
-| `dynamic` | Allocates a temporary `<10hex>.dev.<domain>` hostname that expires after the configured TTL (`3600s` default). | `a81f92c73d.dev.34.57.225.191.nip.io` |
-| `custom` | Requests a specific `hostname` (must be under `*.dev.<domain>`, non-reserved, and not owned by another project). | `my-app.dev.34.57.225.191.nip.io` |
+| `persistent` *(default)* | Automatically allocates `<slug>-<4hex>.dev.<domain>` once and reuses it across disconnects, restarts, and reconnections. | `my-app-a81f.dev.150.136.12.178.nip.io` |
+| `dynamic` | Allocates a temporary `<10hex>.dev.<domain>` hostname that expires after the configured TTL (`3600s` default). | `a81f92c73d.dev.150.136.12.178.nip.io` |
+| `custom` | Requests a specific `hostname` (must be under `*.dev.<domain>`, non-reserved, and not owned by another project). | `my-app.dev.150.136.12.178.nip.io` |
 
 ### Multi-Service Configuration
 
@@ -190,11 +202,11 @@ Ready-to-copy templates are available in [templates/](templates/).
 
 When integrating a frontend + backend app (e.g., Vite/React + Express/Fastify/FastAPI), check these three items so browser requests succeed through the tunnel:
 
-1. **Vite `allowedHosts`**: If Vite blocks requests with `Blocked request. This host is not allowed`, add `.dev.34.57.225.191.nip.io` (or `.dev.<domain>`) to `server.allowedHosts` in `vite.config.*`.
+1. **Vite `allowedHosts`**: If Vite blocks requests with `Blocked request. This host is not allowed`, add `.dev.150.136.12.178.nip.io` (or `.dev.<domain>`) to `server.allowedHosts` in `vite.config.*`.
 2. **Frontend API URL (`VITE_API_BASE_URL` / `NEXT_PUBLIC_API_URL`)**: Do **not** leave `VITE_API_BASE_URL=http://localhost:4000` when opening the frontend over HTTPS — browsers on other devices (or over HTTPS) cannot reach `http://localhost:4000`. Either:
-   - Point `VITE_API_BASE_URL` to your persistent backend tunnel URL (`https://<project>-backend-<hex>.dev.34.57.225.191.nip.io`), **or**
+   - Point `VITE_API_BASE_URL` to your persistent backend tunnel URL (`https://<project>-backend-<hex>.dev.150.136.12.178.nip.io`), **or**
    - Use a relative `/api` path if your frontend dev server proxies `/api` to the backend.
-3. **Backend CORS (`ALLOWED_ORIGINS`)**: Add your persistent frontend tunnel URL (`https://<project>-frontend-<hex>.dev.34.57.225.191.nip.io`) to your backend's `ALLOWED_ORIGINS` / CORS allowlist and restart the backend if needed.
+3. **Backend CORS (`ALLOWED_ORIGINS`)**: Add your persistent frontend tunnel URL (`https://<project>-frontend-<hex>.dev.150.136.12.178.nip.io`) to your backend's `ALLOWED_ORIGINS` / CORS allowlist and restart the backend if needed.
 4. **IPv4 vs IPv6 Loopback**: `infrabridge connect` automatically detects if a local server (like Vite) bound to `::1` instead of `127.0.0.1` and routes to the reachable loopback address.
 
 ---
@@ -264,7 +276,7 @@ Operational scripts in [scripts/](scripts/):
 
 - **`frpc` not found**: Ensure `frpc` v0.61.1 is on `PATH` or at `~/.infrabridge/bin/frpc` (or set `INFRABRIDGE_FRPC_BIN`).
 - **`401 UNAUTHORIZED`**: Local token is invalid or revoked; re-run `infrabridge login`.
-- **Gateway connection timeout**: Verify TCP port `7000` is reachable on `34.57.225.191`.
+- **Gateway connection timeout**: Verify TCP port `7000` is reachable on `150.136.12.178`.
 - **First HTTPS request takes 2–5s**: Under `nip.io` on-demand TLS, Caddy provisions a Let's Encrypt certificate on the very first request to a newly allocated hostname.
 
 ---

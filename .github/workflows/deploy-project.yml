@@ -22,7 +22,7 @@ on:
         description: Public InfraBridge controller URL
         required: false
         type: string
-        default: https://control.34.57.225.191.nip.io
+        default: https://control.150.136.12.178.nip.io
       devbridge_ref:
         description: DevBridge branch or tag providing the CLI
         required: false

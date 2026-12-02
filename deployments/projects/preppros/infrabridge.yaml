@@ -8,7 +8,6 @@ deployment:
   environments: [staging, production]
   target:
     # Placeholder until onboarding is approved. Every image below is published for amd64 and arm64.
-    instance: iithawk-app-vm
     arch: amd64
   strategy: recreate
   services:

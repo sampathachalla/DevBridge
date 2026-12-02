@@ -38,6 +38,15 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
+  app.get<{ Querystring: { domain?: string } }>('/api/v1/internal/tls/allow', async (request, reply) => {
+    const domain = request.query.domain?.toLowerCase();
+    if (!domain || !domain.endsWith(`.${config.domain}`)) return reply.code(403).send();
+    const allocation = db.prepare(`SELECT 1 FROM hostname_allocations
+      WHERE hostname = ? AND allocation_status = 'active'
+      AND (expires_at IS NULL OR expires_at > ?)`).get(domain, new Date().toISOString());
+    return reply.code(allocation ? 200 : 403).send();
+  });
+
   // --- Internal frps Plugin (must NEVER be exposed publicly via Caddy) ---
   app.post('/api/v1/internal/frp/plugin', async (request) => {
     const body = request.body as FrpPluginRequest;

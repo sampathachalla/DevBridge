@@ -37,10 +37,18 @@ export async function registerRoutes(
     orchestrator: DeploymentOrchestrator;
     backups?: BackupQueue;
     tunnels: TunnelControllerClient;
-    resolveInstance: (requested: string) => Promise<string>;
+    resolveInstance: (requested: string, activeInstanceId?: string) => Promise<string>;
   },
 ): Promise<void> {
   const { db, config, secrets, databases, events, orchestrator, backups, tunnels, resolveInstance } = deps;
+  function resolveDeploymentInstance(body: { targetInstanceId?: string; projectId: string; environment: string }) {
+    const target = body.targetInstanceId ?? 'auto';
+    if (target !== 'auto') return resolveInstance(target);
+    const active = db.prepare(`SELECT target_instance_id FROM releases
+      WHERE project_id = ? AND environment_name = ? AND status = 'active'`)
+      .get(body.projectId, body.environment) as { target_instance_id: string } | undefined;
+    return resolveInstance(target, active?.target_instance_id);
+  }
   const { requireScope, requireAdmin } = createDeploymentAuth(db, config.adminApiToken, {
     issuer: config.githubOidcIssuer,
     audience: config.githubOidcAudience,
@@ -294,7 +302,7 @@ export async function registerRoutes(
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Repository is not trusted for this deployment' });
     }
     try {
-      const targetInstanceId = await resolveInstance(body.targetInstanceId);
+      const targetInstanceId = await resolveDeploymentInstance(body);
       let composeHash = 'none';
       if (body.composeYaml) {
         composeHash = validateComposeSafety(body.composeYaml).hash;
@@ -366,7 +374,7 @@ export async function registerRoutes(
     }
 
     try {
-      const targetInstanceId = await resolveInstance(body.targetInstanceId);
+      const targetInstanceId = await resolveDeploymentInstance(body);
       if (!body.composeYaml || !body.healthCheck) {
         throw new Error('composeYaml and healthCheck are required for deployments');
       }

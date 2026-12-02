@@ -5,7 +5,6 @@ hostnameMode: persistent
 deployment:
   environments: [staging, production]
   target:
-    instance: iithawk-app-vm
     arch: amd64
   strategy: recreate
   services:

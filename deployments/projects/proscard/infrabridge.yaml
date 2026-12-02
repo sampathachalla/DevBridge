@@ -9,7 +9,6 @@ deployment:
   target:
     # Placeholder until onboarding is approved.
     # GCP (amd64): GitHub's runners build amd64 natively, so CI builds take minutes, not ~25.
-    instance: iithawk-app-vm
     arch: amd64
   strategy: recreate
   services:

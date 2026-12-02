@@ -6,7 +6,6 @@ deployment:
   environments: [staging, production]
   target:
     # GCP (amd64): GitHub's runners build amd64 natively, so CI builds take minutes.
-    instance: iithawk-app-vm
     arch: amd64
   strategy: recreate
   services:

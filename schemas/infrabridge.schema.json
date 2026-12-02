@@ -54,7 +54,7 @@
         "target": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["instance", "arch"],
+          "required": ["arch"],
           "properties": {
             "instance": {"type": "string", "minLength": 1},
             "arch": {"type": "string", "enum": ["amd64", "arm64"]}

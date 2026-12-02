@@ -116,7 +116,7 @@ export function registerDeploymentCommands(program: Command): void {
         composeFile?: string;
         image?: string;
         environments?: Record<string, { target: string; approvalRequired?: boolean }> | string[];
-        target?: { instance: string; arch: string };
+        target?: { instance?: string; arch: string };
         services?: Record<string, DeploymentServiceManifest>;
         database?: { mode?: string; secretRef?: string };
       };
@@ -124,8 +124,8 @@ export function registerDeploymentCommands(program: Command): void {
       // environment names that share deployment.target.
       let envCfg: { target: string; approvalRequired?: boolean } | undefined;
       if (Array.isArray(dep.environments)) {
-        if (dep.environments.includes(environment) && dep.target?.instance) {
-          envCfg = { target: dep.target.instance };
+        if (dep.environments.includes(environment)) {
+          envCfg = { target: dep.target?.instance ?? 'auto' };
         }
       } else {
         envCfg = dep.environments?.[environment];

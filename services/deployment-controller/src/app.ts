@@ -24,7 +24,7 @@ export async function buildApp(
     operationDispatcher?: OperationDispatcher;
     backupQueue?: BackupQueue;
     /** Maps a target instance name or ID to its ID (default: ask the Instance Manager). */
-    resolveInstance?: (requested: string) => Promise<string>;
+    resolveInstance?: (requested: string, activeInstanceId?: string) => Promise<string>;
   } = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({
@@ -78,8 +78,8 @@ export async function buildApp(
     ?? (config.ibOpsDatabaseUrl ? createBackupQueue(config.ibOpsDatabaseUrl) : undefined);
 
   const resolveInstance = options.resolveInstance
-    ?? ((requested: string) =>
-      resolveInstanceTarget(config.instanceManagerUrl, config.instanceManagerToken, requested));
+    ?? ((requested: string, activeInstanceId?: string) =>
+      resolveInstanceTarget(config.instanceManagerUrl, config.instanceManagerToken, requested, activeInstanceId));
 
   await registerRoutes(app, { db, config, secrets, databases, events, orchestrator, backups, tunnels, resolveInstance });
   app.addHook('onReady', async () => {

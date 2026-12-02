@@ -22,7 +22,7 @@ deployment:
         STORAGE_ROOT: /app/data
         PREPROCESS_RETENTION_HOURS: "24"
         OPENAI_HANDWRITING_MODEL: gpt-6-luna
-      secrets: [OPENAI_API_KEY]
+      secrets: [OPENAI_API_KEY, GEMINI_API_KEY]
       volumes:
         - "ocr-data:/app/data"
     web:
